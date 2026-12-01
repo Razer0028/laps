@@ -972,8 +972,11 @@ fn stage_runtime(src_exe: &Path) -> Result<PathBuf, String> {
     static STAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = STAGE.lock().unwrap_or_else(|e| e.into_inner());
     let src_dir = src_exe.parent().ok_or("Python の場所を特定できません")?;
-    if src_dir.to_string_lossy().is_ascii() {
-        return Ok(src_exe.to_path_buf()); // 元が ASCII なら複製しない
+    // ★2026-12-01 夜: インストール先がデータ根（C:）と別のドライブなら、ASCII でも写しから動かす。オーナー機の D:（SATA の SSD）が
+    //   系から消え（0xC000000E）、D:\BLACKWALL-Console の Python ごと本体が落ち、起こし直しも 30 秒ごとに失敗し続けた。
+    //   写しは C: にあるので、D: が外れても本体は動き続ける（写すのは更新の後の 1 回・rea を除く約 200MB）。
+    if src_dir.to_string_lossy().is_ascii() && !off_drive(&src_dir.to_string_lossy(), &crate::app_root().to_string_lossy()) {
+        return Ok(src_exe.to_path_buf()); // 元が ASCII で、データ根と同じドライブなら複製しない
     }
     let dst_dir = crate::app_root().join("pyruntime");
     let stamp = dst_dir.join(".staged");
@@ -1003,6 +1006,27 @@ fn stage_runtime(src_exe: &Path) -> Result<PathBuf, String> {
     }
     let _ = std::fs::write(&stamp, want_s);
     Ok(staged)
+}
+
+/// `dir` がデータ根 `root` と別のドライブ（Windows のドライブ文字）にあるか。文字が無い（Linux・UNC）なら false。
+pub fn off_drive(dir: &str, root: &str) -> bool {
+    let letter = |s: &str| -> Option<u8> {
+        let b = s.as_bytes();
+        (b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic()).then(|| b[0].to_ascii_uppercase())
+    };
+    matches!((letter(dir), letter(root)), (Some(a), Some(b)) if a != b)
+}
+
+#[cfg(test)]
+mod off_drive_tests {
+    #[test]
+    fn stages_only_when_the_install_is_on_another_drive() {
+        use super::off_drive;
+        assert!(off_drive(r"D:\BLACKWALL-Console\pyruntime", r"C:\Users\Public\LAPS"));
+        assert!(!off_drive(r"c:\Program Files\LAPS\pyruntime", r"C:\Users\x\AppData\Local\LAPS"));
+        assert!(!off_drive("/opt/laps/pyruntime", "/home/x/.local/share/laps"));
+        assert!(!off_drive(r"\\nas\apps\laps", r"C:\Users\Public\LAPS"));
+    }
 }
 
 /// 写しに入れない直下のフォルダ。REA（node.exe と node_modules・263MB）は ASCII の場所を要らないので、

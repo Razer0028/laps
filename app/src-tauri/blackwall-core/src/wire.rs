@@ -230,6 +230,7 @@ pub const GATE_KINDS: &[&str] = &[
     "declined",
     // ★2026-12-01 安全装置: メモリが足りなくなりかけたので、エージェントの命令を止めた（engine/aids.job_note・PC を守るため）。
     "host_guard_stop",
+    "drive_guard",
 ];
 
 /// 知っている・ふつうに 1 行で出す kind。

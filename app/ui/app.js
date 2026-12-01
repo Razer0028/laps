@@ -8673,6 +8673,9 @@ async function integrityAfterUpdate(ver) {
     } else if (!fail.length && recheck && note && !note.textContent) {
       note.textContent = "再インストールの後の整合性の確認: 問題はありません。";
     }
+    // ★プログラムがシステムドライブの外にある（2026-12-01 夜・D: が外れてアプリも本体も落ちた）＝更新のたびに 1 回知らせる
+    const place = (rows || []).find((r) => r.id === "app.place" && r.status === "warn");
+    if (place && note && !note.textContent) note.textContent = "プログラムの置き場: " + place.detail;
     await autoRepair(rows, "update");
   }, 25000);
 }

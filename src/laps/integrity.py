@@ -201,8 +201,26 @@ def check_parts() -> list[dict]:
     return rows
 
 
+def check_drive_guard() -> list[dict]:
+    """ディスクの見張り（2026-12-01 夜・engine/tools/hostlimit.py）が、この機械で働くか。数えを読めなければ見張りは何もしない＝見えるように。"""
+    try:
+        from .engine.tools import hostlimit
+        mode = hostlimit.drive_guard_mode()
+        if mode == "off":
+            return [_row("app.driveguard", "app", "ディスクの見張り", "ok", "切ってあります（LAPS_DRIVE_GUARD=0）")]
+        key = hostlimit.drive_key(sys.executable)
+        got = hostlimit.drive_counters_timed([key], timeout=3.0) if key else {}
+        if key and isinstance(got.get(key), tuple):
+            how = "知らせるだけ" if mode == "watch" else "止まりかけたら命令を一時停止"
+            return [_row("app.driveguard", "app", "ディスクの見張り", "ok", f"働いています（{key} を読めます・{how}）")]
+        why = hostlimit.status().get("drive_error") or "数えを読めません"
+        return [_row("app.driveguard", "app", "ディスクの見張り", "warn", f"この機械では働きません（{why}）")]
+    except Exception as e:  # noqa: BLE001
+        return [_row("app.driveguard", "app", "ディスクの見張り", "warn", f"確かめられません: {e}")]
+
+
 def check() -> list[dict]:
-    return check_app() + check_parts()
+    return check_app() + check_drive_guard() + check_parts()
 
 
 def repair_staged() -> tuple[int, list[str]]:

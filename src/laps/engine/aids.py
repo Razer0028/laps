@@ -690,6 +690,18 @@ class Aids:
 
     @_quiet(None)
     def job_note(self, note: str) -> None:
+        dm = re.match(r"\[Safety\] (Paused|Resumed|Stopped|Drive) .*?drive (.+?) (?:stopped responding|responds again|still does not)",
+                      note) if note.startswith("[Safety] ") else None
+        if dm:                                     # shell.Jobs.drive_check（2026-12-01 夜 ディスクの見張り）: 画面の帯にも（日本語）
+            kind, drv = dm.group(1), dm.group(2)
+            self.a._count("drive_guard_" + kind.lower())
+            msg = {"Paused": f"ドライブ {drv} が応答しなくなりかけたので、エージェントの命令を一時停止しました（戻ったら再開します）",
+                   "Resumed": (f"ドライブ {drv} が応答しないまま 2 分たったので、命令を再開しました（失敗するかもしれません）"
+                               if "still does not" in note else f"ドライブ {drv} が戻ったので、命令を再開しました"),
+                   "Stopped": f"ドライブ {drv} が何度も応答しなくなったので、エージェントの命令を止めました（PC を守るため）",
+                   "Drive": f"ドライブ {drv} が応答しなくなりかけています（見張りだけ・命令は止めていません）"}[kind]
+            self.a.out.notice("drive_guard", self.a.rid, message=msg)
+            return
         if note.startswith("[Safety] Stopped "):   # shell.Jobs.guard_stop（2026-12-01 安全装置）: 画面の帯にも出す（利用者あて＝日本語）
             self.a._count("host_guard_stop")
             m = re.match(r"\[Safety\] Stopped (\S+)", note)

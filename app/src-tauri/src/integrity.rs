@@ -226,13 +226,57 @@ fn data_rows() -> Vec<Row> {
     out
 }
 
+/// プログラム（exe と同梱の Python）の置き場（2026-12-01 夜 オーナー「二度とこの問題が起きないように安全装置を実装してください」）。
+/// ★12-01 19:04 オーナー機の D:（SATA の SSD）が系から消え、D:\BLACKWALL-Console に入っていたアプリと本体が読み込みに失敗して落ち、
+///   開き直しも失敗した（Event 1005・0xC000000E）。システムドライブにあれば、ほかのドライブが外れてもアプリと本体は生き残る。
+///   自動では移さない（入れ直しはオーナーが選ぶ）。チャット・設定は %LOCALAPPDATA%（app_root）にあるので入れ直しても残る。
+pub fn program_place(exe_dir: &str, system_drive: &str) -> (&'static str, String) {
+    let drive = |p: &str| -> String {
+        let b = p.as_bytes();
+        if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() { p[..2].to_ascii_uppercase() } else { String::new() }
+    };
+    let (d, sys) = (drive(exe_dir), drive(system_drive));
+    if d.is_empty() || sys.is_empty() || d == sys {
+        ("ok", exe_dir.to_string())
+    } else {
+        ("warn", format!("{exe_dir}（システムドライブ {sys} の外）。本体の Python は {sys} の写しで動きますが、\
+                          {d} が外れるとアプリの画面は落ち、開き直せません。\
+                          アンインストールして {sys} に入れ直してください（チャットと設定は消えません）"))
+    }
+}
+
+fn program_rows() -> Vec<Row> {
+    let Ok(exe) = std::env::current_exe() else { return Vec::new() };
+    let dir = exe.parent().map(|p| p.display().to_string()).unwrap_or_default();
+    let sys = std::env::var("SystemDrive").unwrap_or_default();
+    let (status, detail) = program_place(&dir, &sys);
+    vec![row("app.place", "app", "プログラムの置き場", status, detail, None)]
+}
+
 #[tauri::command]
 pub async fn integrity_check() -> Vec<Row> {
     let mut out = python_rows().await;
+    out.extend(program_rows());
     out.extend(config_rows().await);
     out.extend(remote_rows().await);
     out.extend(data_rows());
     out
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::program_place;
+
+    #[test]
+    fn warns_when_the_program_is_off_the_system_drive() {
+        let (st, d) = program_place(r"D:\BLACKWALL-Console", "C:");
+        assert_eq!(st, "warn");
+        assert!(d.contains("D: が外れると") && d.contains("C: の写しで動きます") && d.contains("C: に入れ直して"), "{d}");
+        assert_eq!(program_place(r"C:\Users\x\AppData\Local\L.A.P.S Console", "C:").0, "ok");
+        assert_eq!(program_place(r"c:\apps\laps", "C:").0, "ok");          // 大文字小文字は同じドライブ
+        assert_eq!(program_place("/opt/laps", "").0, "ok");                   // Linux・分からないときは警告しない
+        assert_eq!(program_place(r"\\server\share\laps", "C:").0, "ok");
+    }
 }
 
 /// 「直す」。fix の名前ごとに 1 つの手。結果の一言を返す（失敗は Err）。

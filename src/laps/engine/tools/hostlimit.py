@@ -291,4 +291,252 @@ def oom_hint(text: str) -> str:
 def status() -> dict:
     """画面と試験のための状態（囲いが効いているか・上限）。"""
     return {"limits": limits_on(), "pool": bool(_POOL.get("h")), "cap": int(_POOL.get("cap") or 0),
-            "cpu": cpu_cap(), "error": _POOL.get("error") or ""}
+            "cpu": cpu_cap(), "error": _POOL.get("error") or "",
+            "drive_guard": drive_guard_mode(), "drive_error": _DRV.get("error") or ""}
+
+
+# ── ディスクの見張り（2026-12-01 夜 オーナー「二度とこの問題が起きないように安全装置を実装してください」）──────────
+# ★12-01 19:04〜19:07、オーナー機の D:（SATA の SSD）が系から消え（Event 1005・0xC000000E＝No such device）、D: に入っていた
+#   アプリと本体（同梱の Python）が読み込みに失敗して落ち、開き直しも 4 回失敗した。エージェントは D: の作業場へ大量のファイルを
+#   取り込んでいた（10-08・11-12 も同じ SSD が、小さいファイルを大量に書いている最中に外れた）。
+#   ソフトでドライブが消えるのは止められない。ここでするのは「止まりかけたら、エージェントの命令の読み書きをすぐ止めて負荷を
+#   下ろす・戻ったら再開する・繰り返すなら止める」。アプリと本体が落ちないようにするのは、プログラムを C: に置くこと（アプリ側の警告）。
+#   見張るのは、走っている命令の作業場所のドライブと、本体自身のドライブだけ（関係の無い USB の HDD の起動待ちで止めない）。
+#   判定: 出ていく I/O が残っている（Windows: QueueDepth・Linux: in_flight）のに完了数が 1 つも増えない状態が LAPS_DRIVE_STALL_SECS
+#   （既定 4 秒）続いた・またはドライブが見えなくなった。数えが読めないドライブは見張らない（見張りの不具合で命令を止めない）。
+_DRV: dict = {"h": {}, "error": "", "paused": {}}
+
+
+def drive_guard_mode() -> str:
+    """LAPS_DRIVE_GUARD: pause（既定・止めて再開）/ watch（知らせるだけ）/ off。"""
+    v = (os.environ.get("LAPS_DRIVE_GUARD") or "pause").strip().lower()
+    if v in ("0", "off", "false", "no"):
+        return "off"
+    return "watch" if v == "watch" else "pause"
+
+
+def drive_stall_secs() -> float:
+    return float(max(2, _env_int("LAPS_DRIVE_STALL_SECS", 4)))
+
+
+class _DISKPERF(ctypes.Structure):
+    """DISK_PERFORMANCE（winioctl.h・x64 で 88 バイト）。"""
+    _fields_ = [("BytesRead", ctypes.c_int64), ("BytesWritten", ctypes.c_int64), ("ReadTime", ctypes.c_int64),
+                ("WriteTime", ctypes.c_int64), ("IdleTime", ctypes.c_int64), ("ReadCount", _DW), ("WriteCount", _DW),
+                ("QueueDepth", _DW), ("SplitCount", _DW), ("QueryTime", ctypes.c_int64), ("StorageDeviceNumber", _DW),
+                ("StorageManagerName", ctypes.c_uint16 * 8)]
+
+
+_IOCTL_DISK_PERFORMANCE = 0x00070020
+_SUSPEND_RESUME = 0x0800
+if WIN:
+    _k32.CreateFileW.restype = wintypes.HANDLE
+    _k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                                 wintypes.DWORD, wintypes.HANDLE]
+    _k32.DeviceIoControl.restype = wintypes.BOOL
+    _k32.DeviceIoControl.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p,
+                                     wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+    _k32.GetDriveTypeW.restype = wintypes.UINT
+    _k32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
+    _nt = ctypes.WinDLL("ntdll")
+    _nt.NtSuspendProcess.argtypes = [wintypes.HANDLE]
+    _nt.NtResumeProcess.argtypes = [wintypes.HANDLE]
+_INVALID = ctypes.c_void_p(-1).value
+
+
+def drive_key(path: str) -> str:
+    """そのパスが載っているドライブの名前。Windows は "D:"（固定ディスクだけ）・Linux は丸ごとのディスク（sda・nvme0n1）。分からなければ ""。"""
+    if not path:
+        return ""
+    try:
+        if WIN:
+            d = os.path.splitdrive(os.path.abspath(path))[0].upper()
+            if len(d) != 2 or d[1] != ":":
+                return ""                                  # UNC（網の向こう）は見ない
+            return d if _k32.GetDriveTypeW(d + "\\") == 3 else ""    # DRIVE_FIXED だけ（USB メモリ・網・CD は見ない）
+        st = os.stat(path)
+        link = os.path.realpath(f"/sys/dev/block/{os.major(st.st_dev)}:{os.minor(st.st_dev)}")
+        if not os.path.isdir(link):
+            return ""                                      # tmpfs・overlay・網の上
+        if os.path.exists(os.path.join(link, "partition")):
+            link = os.path.dirname(link)
+        return os.path.basename(link)
+    except (OSError, ValueError, AttributeError):
+        return ""
+
+
+def _win_counters(key: str):
+    h = _DRV["h"].get(key)
+    if not h:
+        h = _k32.CreateFileW("\\\\.\\" + key, 0, 3, None, 3, 0, None)      # アクセス 0＝管理者でなくても開ける・中身は読まない
+        if not h or h == _INVALID:
+            _DRV["error"] = f"open {key} {ctypes.get_last_error()}"
+            return None
+        _DRV["h"][key] = h
+    perf = _DISKPERF()
+    got = wintypes.DWORD(0)
+    if not _k32.DeviceIoControl(h, _IOCTL_DISK_PERFORMANCE, None, 0, ctypes.byref(perf), ctypes.sizeof(perf),
+                                ctypes.byref(got), None):
+        _DRV["error"] = f"perf {key} {ctypes.get_last_error()}"
+        _k32.CloseHandle(h)
+        _DRV["h"].pop(key, None)
+        return None
+    return int(perf.ReadCount) + int(perf.WriteCount), int(perf.QueueDepth)
+
+
+def _linux_counters(keys) -> dict:
+    out: dict = {}
+    try:
+        with open("/proc/diskstats", encoding="ascii", errors="replace") as f:
+            for line in f:
+                p = line.split()
+                if len(p) >= 12 and p[2] in keys:
+                    done = int(p[3]) + int(p[7]) + (int(p[14]) if len(p) >= 15 else 0)   # 読み・書き・discard の完了数
+                    out[p[2]] = (done, int(p[11]))                                       # in_flight
+    except (OSError, ValueError):
+        pass
+    return out
+
+
+def drive_counters(keys) -> dict:
+    """ドライブごとの (完了した I/O の数, いま出ている I/O の数)。見えなくなったドライブは None。読めない仕組みなら {}。"""
+    keys = sorted({k for k in keys if k})
+    if not keys:
+        return {}
+    try:
+        if WIN:
+            return {k: _win_counters(k) for k in keys}
+        got = _linux_counters(keys)
+        return {k: got.get(k) for k in keys} if got else {}
+    except Exception as e:  # noqa: BLE001 — 見張りの不具合で命令を止めない
+        _DRV["error"] = repr(e)
+        return {}
+
+
+_PROBE = {"busy": False}
+
+
+def drive_counters_timed(keys, timeout: float = 1.0) -> dict:
+    """drive_counters を別の糸で読み、timeout 秒で返らなければ「応答なし」（None）とする。固まったドライブの数えを読む所で、
+    見張りの糸（メモリの非常停止も同じ糸）ごと止まらないため。前の読みがまだ返っていなければ、新しく読まずに応答なしとする。"""
+    keys = [k for k in keys if k]
+    if _PROBE["busy"]:
+        return {k: None for k in keys}
+    box: dict = {}
+
+    def run() -> None:
+        try:
+            box["r"] = drive_counters(keys)
+        finally:
+            _PROBE["busy"] = False
+
+    _PROBE["busy"] = True
+    t = threading.Thread(target=run, name="laps-drive-probe", daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        _DRV["error"] = "probe timeout"
+        return {k: None for k in keys}
+    return box.get("r", {})
+
+
+class DriveWatch:
+    """ドライブが止まりかけたかの判定（測りと切り離して試験できるように）。"""
+
+    def __init__(self, stall_secs: float = 4.0, ok_secs: float = 10.0) -> None:
+        self.stall_secs, self.ok_secs = stall_secs, ok_secs
+        self.s: dict = {}
+
+    def update(self, key: str, sample, now: float) -> str:
+        """1 回の測りを入れて、今の判定 "bad"（止まっている・消えた）/ "ok" / "recovering"（戻りかけ）を返す。"""
+        st = self.s.setdefault(key, {"done": None, "last_ok": now, "bad": False, "good_since": None, "why": ""})
+        if sample is None:
+            if st["done"] is None and not st["bad"]:
+                return "ok"                               # 初めから読めない＝見張れないドライブ（消えたとは言わない）
+            bad = now - st["last_ok"] >= self.stall_secs  # 一時的に読めないだけで止めない（止まりかけと同じく続いたら）
+            if bad:
+                st["why"] = "missing"
+        else:
+            done, queue = sample
+            if st["done"] is None or done != st["done"] or queue <= 0:
+                st["last_ok"] = now
+            st["done"] = done
+            bad = now - st["last_ok"] >= self.stall_secs
+            if bad:
+                st["why"] = f"stalled {int(now - st['last_ok'])}s"
+        if bad:
+            st["bad"], st["good_since"] = True, None
+            return "bad"
+        if st["bad"]:
+            if st["good_since"] is None:
+                st["good_since"] = now
+            if now - st["good_since"] < self.ok_secs:
+                return "recovering"
+            st["bad"] = False
+        return "ok"
+
+    def why(self, key: str) -> str:
+        return (self.s.get(key) or {}).get("why", "")
+
+
+def pause_job(job) -> bool:
+    """命令とその子孫を一時停止する（Windows: 命令ごとの囲いの中の全部・Linux: プロセスグループに SIGSTOP）。止めた物を覚える。"""
+    try:
+        if WIN:
+            box = getattr(job, "box", None)
+            pids = _win_pids(box) if box else [job.proc.pid]
+            done = []
+            for _round in range(2):                        # 1 回目の間に生まれた子も止める
+                for pid in pids:
+                    if pid in done:
+                        continue
+                    h = _k32.OpenProcess(_SUSPEND_RESUME, False, pid)
+                    if h:
+                        try:
+                            if _nt.NtSuspendProcess(h) == 0:
+                                done.append(pid)
+                        finally:
+                            _k32.CloseHandle(h)
+                pids = _win_pids(box) if box else []
+            if done:
+                _DRV["paused"][id(job)] = ("win", done)
+            return bool(done)
+        import signal
+        os.killpg(job.proc.pid, signal.SIGSTOP)
+        _DRV["paused"][id(job)] = ("posix", job.proc.pid)
+        return True
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def resume_job(job) -> None:
+    _resume(_DRV["paused"].pop(id(job), None))
+
+
+def _resume(rec) -> None:
+    if not rec:
+        return
+    try:
+        if rec[0] == "win":
+            for pid in rec[1]:
+                h = _k32.OpenProcess(_SUSPEND_RESUME, False, pid)
+                if h:
+                    try:
+                        _nt.NtResumeProcess(h)
+                    finally:
+                        _k32.CloseHandle(h)
+        else:
+            import signal
+            os.killpg(rec[1], signal.SIGCONT)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def resume_all() -> None:
+    """本体が終わるときに止めたままの命令を残さない（atexit）。"""
+    for k in list(_DRV["paused"]):
+        _resume(_DRV["paused"].pop(k, None))
+
+
+import atexit  # noqa: E402
+atexit.register(resume_all)

@@ -248,6 +248,12 @@ class Jobs:
         self._host_noted: float | None = None   # メモリが危ないと伝えた時の空き（さらに悪くなったら言い直す・収まったら None）
         self.guard_msgs: list[str] = []          # 安全装置が命令を止めた知らせ（notes() が先頭に出す）
         self._guard: threading.Thread | None = None
+        self._drive = None                       # hostlimit.DriveWatch（ディスクの見張り・2026-12-01 夜）
+        self._paused: list[Job] = []             # ディスクが止まりかけて一時停止した命令
+        self._pause_at = 0.0
+        self._pause_keys: list[str] = []
+        self._stalls: list[float] = []           # 止まりかけた時刻（繰り返すなら命令を止める）
+        self._episode: set[str] = set()          # いま止まりかけているドライブ（戻るまで 1 回と数える）
 
     def start(self, command: str, cwd: str, keep_stdin: bool = False, box: str = "") -> Job:
         kind, exe = resolve_shell()
@@ -309,8 +315,9 @@ class Jobs:
                 os.unlink(job.script)
             except OSError:
                 pass
+        from .hostlimit import _DRV, release
+        _DRV["paused"].pop(id(job), None)  # 終わった命令の一時停止の記録を残さない（番号が使い回されたプロセスを再開しない）
         if job.box is not None:            # 囲いの取っ手を返す（中の子孫が残っていても、囲いの上限は全体の囲いが持つ）
-            from .hostlimit import release
             release(job.box)
             job.box = None
         job.done.set()
@@ -341,6 +348,8 @@ class Jobs:
             return
         job.killed = True
         pid = job.proc.pid
+        from .hostlimit import resume_job
+        resume_job(job)                    # ディスクの見張りが一時停止していたら先に戻す（止まったままでは SIGTERM を受けない）
         try:
             if WIN:
                 from .hostlimit import terminate
@@ -442,12 +451,17 @@ class Jobs:
             try:
                 running = [j for j in list(self.items.values()) if not j.done.is_set() and not j.killed]
                 if not running:
+                    self._paused = []
                     idle += self.GUARD_EVERY
                     if idle >= 60:                 # 1 分何も走っていなければ糸を閉じる（次の start で起き直す）
                         self._guard = None
                         return
                     continue
                 idle = 0.0
+                try:
+                    self.drive_check(running, time.monotonic())
+                except Exception:  # noqa: BLE001 — ディスクの見張りの不具合で、メモリの見張りを止めない
+                    pass
                 from ...oc.hostload import guard_on, pressure
                 if not guard_on():
                     continue
@@ -478,6 +492,100 @@ class Jobs:
         self.guard_msgs.append(f"[Safety] Stopped {victim.id} ({victim.command.strip()[:100]}) because the machine was almost out "
                                f"of memory ({free}); it was using {gb(size)}. Plan the rest of the work to use less memory.")
         return victim
+
+    # ── ディスクの見張り（2026-12-01 夜 オーナー「二度とこの問題が起きないように安全装置を実装してください」・hostlimit の注）──
+    DRIVE_MAX_PAUSE = 120.0            # これより長く戻らなければ再開する（消えたままのドライブで止めっぱなしにしない）
+    DRIVE_REPEAT = 3                   # DRIVE_WINDOW の間にこの回数止まりかけたら、一時停止ではなく命令を止める
+    DRIVE_WINDOW = 900.0
+
+    def drive_check(self, running: list, now: float) -> None:
+        """命令が使っているドライブと本体のドライブが止まりかけたら、エージェントの命令を一時停止し、戻ったら再開する。"""
+        from . import hostlimit
+        mode = hostlimit.drive_guard_mode()
+        if mode == "off":
+            self._drive_resume(now, "")
+            return
+        if self._drive is None:
+            self._drive = hostlimit.DriveWatch(hostlimit.drive_stall_secs())
+        keys = {hostlimit.drive_key(j.cwd) for j in running} | {hostlimit.drive_key(sys.executable)} | set(self._pause_keys)
+        keys.discard("")
+        counts = hostlimit.drive_counters_timed(keys)
+        if not counts:
+            return
+        states = {k: self._drive.update(k, counts.get(k), now) for k in counts}
+        new = []
+        for k, s in states.items():
+            if s == "bad" and k not in self._episode:
+                self._episode.add(k)
+                new.append(k)
+            elif s == "ok":
+                self._episode.discard(k)
+        if self._paused:
+            waiting = [k for k in self._pause_keys if states.get(k, "ok") != "ok"]
+            if not waiting:
+                self._drive_resume(now, "")
+            elif now - self._pause_at >= self.DRIVE_MAX_PAUSE:
+                self._drive_resume(now, ", ".join(waiting))
+            return
+        if not new:
+            return
+        self._stalls = [t for t in self._stalls if now - t < self.DRIVE_WINDOW] + [now]
+        drives = ", ".join(new)
+        why = "; ".join(f"{k} {self._drive.why(k)}" for k in new)
+        work = [j for j in running if not j.done.is_set() and not j.killed]
+        ids = ", ".join(j.id for j in work)
+        advice = (f"Lower the load on {drives}: fewer parallel readers and writers, fewer and larger files (an archive instead "
+                  f"of many small files), or put the heavy output on another drive.")
+        if len(self._stalls) >= self.DRIVE_REPEAT:
+            self._stalls = []
+            stop = [j for j in work if not self.is_server(j)]
+            for j in stop:
+                j.stop_reason = "drive_stall"
+                j.buf.extend((f"\n[Safety] L.A.P.S stopped this command: drive {drives} stopped responding {self.DRIVE_REPEAT} "
+                              f"times within {int(self.DRIVE_WINDOW // 60)} minutes ({why}). A drive that keeps stalling can drop "
+                              f"off the computer and take every program on it down.\n").encode("utf-8"))
+                self.kill(j)
+            if stop:
+                self.guard_msgs.append(f"[Safety] Stopped {', '.join(j.id for j in stop)} because drive {drives} stopped responding "
+                                       f"{self.DRIVE_REPEAT} times within {int(self.DRIVE_WINDOW // 60)} minutes ({why}). Do not "
+                                       f"run them again as is. {advice} Tell the user the drive keeps stalling.")
+            return
+        if mode == "watch" or not work:
+            self.guard_msgs.append(f"[Safety] Drive watch: drive {drives} stopped responding ({why}) while your commands were "
+                                   f"running. {advice}")
+            return
+        paused = [j for j in work if hostlimit.pause_job(j)]
+        if not paused:
+            return
+        self._paused, self._pause_at, self._pause_keys = paused, now, list(new)
+        for j in paused:
+            j.buf.extend(f"\n[Safety] L.A.P.S paused this command: drive {drives} stopped responding ({why}).\n".encode("utf-8"))
+        self.guard_msgs.append(f"[Safety] Paused {', '.join(j.id for j in paused)} because drive {drives} stopped responding "
+                               f"({why}). This happens when a drive is overloaded or about to drop off the computer. L.A.P.S "
+                               f"resumes them when the drive responds again (at most {int(self.DRIVE_MAX_PAUSE)} s). Until then do "
+                               f"not start new work that reads or writes {drives}. {advice}")
+
+    def _drive_resume(self, now: float, still_bad: str) -> None:
+        if not self._paused:
+            return
+        from . import hostlimit
+        jobs, self._paused = self._paused, []
+        for j in jobs:
+            hostlimit.resume_job(j)
+        live = [j for j in jobs if not j.done.is_set()]
+        secs = int(now - self._pause_at) if now else 0
+        drives = ", ".join(self._pause_keys)
+        self._pause_keys = []
+        if not live:
+            return
+        for j in live:
+            j.buf.extend(f"\n[Safety] L.A.P.S resumed this command after {secs} s.\n".encode("utf-8"))
+        if still_bad:
+            self.guard_msgs.append(f"[Safety] Resumed {', '.join(j.id for j in live)} after {secs} s although drive {still_bad} "
+                                   "still does not respond; they may fail with read or write errors. Check them with BashOutput.")
+        else:
+            self.guard_msgs.append(f"[Safety] Resumed {', '.join(j.id for j in live)}: drive {drives} responds again after {secs} s. "
+                                   "Keep the load on it lower than before.")
 
     def _host_due(self) -> dict | None:
         """背景の仕事が動いていて、メモリが危なく、まだ伝えていない（か 0.5GiB 以上悪くなった）なら測りを返す。"""

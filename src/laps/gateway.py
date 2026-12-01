@@ -683,7 +683,9 @@ class Gateway:
                         "kind": "follow_limited",
                         "message": "この画面から送れるのは割り込み・中止・質問への答えだけです"}, ensure_ascii=False))
                     continue
-                obj.setdefault("source", "android")
+                # ★出どころを書かない端末を「android」と決めつけない（2026-12-02 オーナー「リモートの PC から割り込んでいるのに
+                #   Android からの割り込みという判定になる」）。Android は "android"・ウェブ版は "web"・PC のアプリは "pc" を自分で付ける。
+                obj.setdefault("source", "remote")
                 try:
                     with open(inbox, "a", encoding="utf-8") as fh:
                         fh.write(json.dumps(obj, ensure_ascii=False) + "\n")

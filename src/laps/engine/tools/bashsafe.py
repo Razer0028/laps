@@ -111,10 +111,12 @@ def _record(changes, paths: list[str]) -> tuple[int, list[str]]:
                 missed.append(ap)
                 break
             before = len(changes.files)
-            changes.record(f)
+            changes.record(f, save=False)          # 目録は最後に 1 回（2026-12-02・ファイルごとの書き直しで 2 乗に増えていた）
             if len(changes.files) > before:
                 n += 1
                 total += sz
+    if n and hasattr(changes, "save"):
+        changes.save()
     return n, missed
 
 

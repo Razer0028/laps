@@ -27,7 +27,8 @@ def test_cues_pick_names_identifiers_and_japanese_words():
     assert "dns" in terms("DNS の設定を書き換えた件")                  # 略語は強い手掛かり
     assert [x.strong for x in c.cues("DNS の件") if x.term == "dns"] == [True]
     assert [x.strong for x in c.cues("GPU の件") if x.term == "gpu"] == [False]   # どこにでも出る略語は弱い
-    assert "ローファー" in terms("ローファーの下絵を TRELLIS で作って") and "trellis" in terms("TRELLIS で")
+    # ★2026-12-02 カタカナ語は末尾の長音を落とした形（ローファ）で引く＝「ローファー」「ローファ」の両方に当たる
+    assert "ローファ" in terms("ローファーの下絵を TRELLIS で作って") and "trellis" in terms("TRELLIS で")
     # 一般の語・助詞・数字だけの語は手掛かりにしない
     assert not set(terms("please check the file and run tests 12345")) & {"please", "check", "file", "run", "tests", "12345"}
     assert "ファイル" not in terms("ファイルを確認してください")

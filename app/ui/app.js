@@ -1604,13 +1604,14 @@ function beginLive(opts = {}) {
   // 保存する並び（終わったときと、走行中の下書きで同じ形）。束は件数と秒、本文は中身。
   const partsForSave = () => parts.map((p) => p.t === "tools"
     ? { t: "tools", n: p.n }
-    : p.t === "inject" ? { t: "inject", text: p.text }
+    : p.t === "inject" ? (p.from ? { t: "inject", text: p.text, from: p.from } : { t: "inject", text: p.text })
     : { t: "text", text: p.text });
   /* ★走行中の下書き（2026-10-08 オーナー「アプリが途中で落ちた場合でも、それまでの出力された内容は残るように」）。
    *   旧: 応答は走行が終わった時点でしか保存しなかった＝途中で落ちると、一覧には依頼だけが残った（実機で 88 分ぶん）。
-   *   本文・道具・思考が増えたら、4 秒以内に「途中」の印（partial）つきで会話へ保存する。終わったら本物に置き換える。
+   *   本文・道具・思考が増えたら、60 秒以内に「途中」の印（partial）つきで会話へ保存する（2026-12-02 まで 4 秒）。終わったら本物に置き換える。
    *   落ちて開き直したときは、起動時の組み直し（recoverCrashedRuns）が下書きと本体の記録の多いほうを残す。 */
   let draft = null, draftDirty = false, drafter = null;
+  const DRAFT_EVERY_MS = 60000;
   const persistDraft = () => {
     if (restoring || !owner || DEMO) return;
     const textParts = parts.filter((p) => p.t === "text");
@@ -1625,7 +1626,10 @@ function beginLive(opts = {}) {
   const markDirty = () => {
     if (restoring || DEMO) return;
     draftDirty = true;
-    if (!drafter) drafter = setInterval(() => { if (draftDirty) { draftDirty = false; persistDraft(); } }, 4000);
+    // ★60 秒ごと（2026-12-02 オーナー「ストレージに負荷をかけてしまう処理が含まれていないか…明らかにおかしい」）。旧: 4 秒ごとに
+    //   会話の一覧（全部の会話を入れた 1 本のファイル）を丸ごと書き直していた＝長い会話では 1 回数 MB を 1 時間に最大 900 回。
+    //   落ちたときの組み直しは本体の記録（recoverCrashedRuns）が主で、この下書きは控え。
+    if (!drafter) drafter = setInterval(() => { if (draftDirty) { draftDirty = false; persistDraft(); } }, DRAFT_EVERY_MS);
   };
   const stopDraft = () => { if (drafter) { clearInterval(drafter); drafter = null; } };
 
@@ -2097,7 +2101,7 @@ function beginLive(opts = {}) {
      * タイミングに表示を固定してほしい」）。吹き出しの中の**いまの位置**に印を置き、続きの本文はその下へ書く。
      * 並びにも入れる（開き直しで同じ位置に出す）。旧: 会話の末尾（吹き出しの外）に足していたので、吹き出しが伸びても
      * 割り込みはいつも一番下に見えていた。 */
-    injected(text, force = false) {
+    injected(text, force = false, opt = {}) {
       const t = String(text || "").trim();
       if (!t) return;
       // ★添付の案内（「[添付ファイル — …]」と一覧）はモデルへの指示＝行には出さず、添付は小さな絵にする（2026-11-25 オーナー
@@ -2108,25 +2112,30 @@ function beginLive(opts = {}) {
       if (idle) { dropTurn(cur); cur = null; }
       else sealCur();
       if (mdTimer) { clearTimeout(mdTimer); paintLive(); }     // まとめ待ちの本文を先に描き切る
-      const y = addTurn("you");
-      // ★送った直後は「queued」（まだモデルに渡っていない）。本体が読んだら「read」（2026-11-15 UI/UX 計画 B2）。
-      //   開き直しの行は、渡ったかを記録していないので今までどおりの札。
-      y.say = att.body || (att.files.length ? `添付 ${att.files.length} 件` : t); y.full = t;
-      y.v = "You"; y.res = restoring ? (force ? "interrupted" : "interjected") : (force ? "interrupting" : "queued");
-      if (!restoring) youTurns.push(y);
-      paintRailTurn(y);
+      // ★割り込みは普通の発言と同じ吹き出しで、送った位置に出す（2026-12-02 オーナー「通常のチャットを送っているように割り込みは
+      //   表示してほしい」「Claude の作りをよく調べて」）。旧: 走行の線の中の「You」の 1 行（別の端末からの物は答えの下の帯）。
+      //   吹き出しの下の小さな一言は、要るときだけ（まだ渡していない・送れなかった・別の端末から）。
+      const el = document.createElement("div");
+      el.className = "msg msg--user msg--inject";
+      el.innerHTML = `<div class="bubble">${esc(att.body || (att.files.length ? `添付 ${att.files.length} 件` : t))}</div>` +
+        '<div class="msg__cap" hidden></div>';
       if (att.files.length) {
         const box = document.createElement("div");
-        box.className = "turn__att";
+        box.className = "bubble__att";
         attachThumbs(box, att.files, wsPath());
-        y.btn.after(box);
+        el.querySelector(".bubble").appendChild(box);
       }
+      segment().root.appendChild(el);
+      const y = { kind: "you", root: el, cap: el.querySelector(".msg__cap"), full: t, say: att.body || t, from: injectFrom(opt.from),
+                  res: restoring ? "" : (opt.taken ? "read" : (force ? "interrupting" : "queued")) };
+      paintYou(y);
+      if (!restoring) youTurns.push(y);
       wf.closed = true;
-      parts.push({ t: "inject", text: t });
+      parts.push(opt.from ? { t: "inject", text: t, from: String(opt.from) } : { t: "inject", text: t });
       if (idle && !restoring && !halted) addTurn();
       injectedTexts.add(t);
       markDirty();
-      if (!restoring && nearBottom()) y.root.scrollIntoView?.({ block: "end", behavior: "smooth" });
+      if (!restoring && nearBottom()) el.scrollIntoView?.({ block: "end", behavior: "smooth" });
     },
     /* 差し込みを本体へ送れなかった（2026-11-16 全体のレビュー: queued のまま終わり、後で interjected と出ていた）。 */
     injectFailed(m) {
@@ -2134,7 +2143,7 @@ function beginLive(opts = {}) {
       const y = youTurns.find((x) => (x.res === "queued" || x.res === "interrupting") && String(x.full || x.say || "").trim().slice(0, 400) === head);
       if (!y) return false;
       y.res = "not sent"; y.resBad = true;
-      paintRailTurn(y);
+      paintYou(y);
       markDirty();
       return true;
     },
@@ -2144,7 +2153,7 @@ function beginLive(opts = {}) {
       const y = youTurns.find((x) => (x.res === "queued" || x.res === "interrupting") && String(x.full || x.say || "").trim().slice(0, 400) === head);
       if (!y) return false;
       y.res = "read";
-      paintRailTurn(y);
+      paintYou(y);
       markDirty();
       return true;
     },
@@ -2318,7 +2327,7 @@ function beginLive(opts = {}) {
       sealCur();
       // 読まれないまま走行が終わった差し込みは、今までどおりの札に戻す（届かなかったことは本体が注記で言う）。
       for (const y of youTurns) {
-        if (y.res === "queued" || y.res === "interrupting") { y.res = y.res === "queued" ? "interjected" : "interrupted"; paintRailTurn(y); }
+        if (y.res === "queued" || y.res === "interrupting") { y.res = ""; paintYou(y); }
       }
       if (wf) wf.closed = true;
       const thoughtAll = turns.map((t) => t.thought).filter((x) => x.trim()).join("\n");
@@ -4543,6 +4552,14 @@ async function ask(q, useTools = false, live = null, toolset = null, run = null)
       // ★溜めるだけでなく、いま出す。待っている人が見たいのはこれ。
       live?.note(m, lv);
     }),
+    // ★本体が受け取った割り込み（2026-12-02）。この画面から送った物は吹き出しが出してある＝重ねない。別の端末（Android・ウェブ版・
+    //   別の PC）から届いた物は、普通の発言と同じ吹き出しで、届いた位置に出す（旧: 「Android から割り込み: …」の帯が答えの下に積もった）。
+    listen("chat-interject", (ev) => {
+      if (!mine(ev)) return;
+      const tx = String(ev.payload?.text || "").trim();
+      if (!tx || live?.isInjected?.(tx)) return;
+      live?.injected?.(tx, !!ev.payload?.force, { from: String(ev.payload?.source || ""), taken: true });
+    }),
     listen("chat-heartbeat", (ev) => { if (mine(ev)) live?.heartbeat(ev.payload || {}); }),
     listen("chat-stat", (ev) => { if (mine(ev)) live?.stat(ev.payload); }),
     // 走行が終われば問いも終わっている（本体の古い版は ask_closed を出さない）。箱を残さない。
@@ -4658,6 +4675,28 @@ function addInjected(text, force = false) {
   el.textContent = "interjected: " + text;
   $("#thread")?.appendChild(el);
   el.scrollIntoView?.({ block: "end", behavior: "smooth" });
+}
+
+/* 割り込みを送った端末の名前（吹き出しの下の小さな一言・2026-12-02）。この画面から送った物は名前を出さない。
+ * ★旧: 中継の「追う」口が、出どころの無い割り込みを全部「android」とみなし、別の PC から送っても「Android から割り込み」と出ていた。 */
+function injectFrom(src) {
+  const s0 = String(src || "").trim();
+  if (!s0 || s0 === "app") return "";
+  if (s0 === "android") return "Android";
+  if (s0 === "web") return "ウェブ版";
+  if (s0 === "pc") return "別の PC";
+  if (s0.startsWith("pc:")) return s0.slice(3) || "別の PC";
+  if (s0 === "remote") return "別の端末";
+  return s0;
+}
+/* 割り込みの吹き出しの下の一言。要るときだけ出す（まだ渡していない・止めて渡す・送れなかった・別の端末から）。 */
+function paintYou(y) {
+  const state0 = y.res === "not sent" ? "送れませんでした"
+    : y.res === "queued" ? "作業の区切りで渡します"
+    : y.res === "interrupting" ? "いまの作業を止めて渡します" : "";
+  const text = [y.from ? `${y.from} から` : "", state0].filter(Boolean).join("。");
+  if (y.cap) { y.cap.textContent = text; y.cap.hidden = !text; y.cap.classList.toggle("is-bad", !!y.resBad); }
+  y.root?.classList.toggle("is-queued", y.res === "queued" || y.res === "interrupting");
 }
 
 /* 問いの箱を消す。id を渡したときは、その問いの箱だけ（後から出た別の問いを消さない）。 */
@@ -7148,7 +7187,7 @@ function renderSavedMsg(m) {
         } else if (p.t === "text" && p.text) {
           live.answer(p.text);
         } else if (p.t === "inject" && p.text) {
-          live.injected(p.text);
+          live.injected(p.text, false, { from: p.from || "" });
         }
       });
       for (; k < tools.length; k++) live.tool(asEvent(tools[k]), false);   // 数え違いがあっても道具は落とさない

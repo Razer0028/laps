@@ -60,7 +60,10 @@ class RunChanges:
         self.started = time.time()          # 依頼を始めた時刻（since で選ぶため・古い控えには無い＝at で代える）
 
     # ── 控える ──────────────────────────────
-    def record(self, path: str) -> None:
+    def record(self, path: str, save: bool = True) -> None:
+        """書き換える前の中身を控える。★save=False は目録を書かない（まとめて控える側が最後に save() を 1 回呼ぶ）。
+        2026-12-02 オーナー「ストレージに負荷をかけてしまう処理が含まれていないか」: 1 ファイルごとに目録（それまでの全部）を
+        読み直して書き直しており、2,000 ファイルのフォルダを rm -rf する前の控えで読み 319MB・書き 319MB（中身は 40MB）だった。"""
         try:
             ap = os.path.abspath(path)
             if ap in self.files or self.finished:
@@ -77,9 +80,14 @@ class RunChanges:
                 entry["blob"] = blob
                 entry["mode"] = os.stat(ap).st_mode & 0o7777
             self.files[ap] = entry
-            self._save()
+            if save:
+                self._save()
         except OSError:
             self.skipped.append(os.path.abspath(path))
+
+    def save(self) -> None:
+        """まとめて控えた後に目録を 1 回だけ書く。"""
+        self._save()
 
     def note_bash(self, command: str) -> None:
         if len(self.bash) < 50:

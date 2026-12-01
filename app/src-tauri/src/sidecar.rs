@@ -543,6 +543,19 @@ fn unknown_note(app: &impl Out, text: &str) {
     note_at(app, text, wire::Level::Unknown);
 }
 
+/// ログを追記で開く。16MB を超えていたら、開く前に `<名前>.old` へ回す（2026-12-02 オーナー「ストレージに負荷をかけて
+/// しまう処理が含まれていないか」: sidecar.log・remote.log・parts.log・llama-server.log は回し捨てが無く、増え続けていた）。
+pub fn open_log(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    const CAP: u64 = 16 * 1024 * 1024;
+    if std::fs::metadata(path).map(|m| m.len() > CAP).unwrap_or(false) {
+        let mut old = path.as_os_str().to_owned();
+        old.push(".old");
+        let _ = std::fs::remove_file(&old);
+        let _ = std::fs::rename(path, &old);
+    }
+    std::fs::OpenOptions::new().create(true).append(true).open(path)
+}
+
 /// 走行中だけ出す 1 行（経過の知らせ・wire::AFTER_KINDS に無く `final` も無い notice）。画面は状態行に出し、答えの下の注記には残さない（`live`）。
 fn live_note(app: &impl Out, text: &str, gate: bool) {
     let level = if gate { wire::Level::Gate } else { wire::Level::Plain };
@@ -726,7 +739,7 @@ pub fn prepare_parts_in_background() {
         let root = crate::app_root();
         let _ = std::fs::create_dir_all(&root);
         let log_path = root.join("parts.log");
-        let Ok(log) = std::fs::OpenOptions::new().create(true).append(true).open(&log_path) else { return };
+        let Ok(log) = open_log(&log_path) else { return };
         let Ok(log2) = log.try_clone() else { return };
         let mut cmd = std::process::Command::new(&py);
         cmd.arg("-u").arg("-m").arg("laps.oc.parts")
@@ -811,7 +824,7 @@ pub fn start_remote_host_in_background() {
             };
             let root = crate::app_root();
             let _ = std::fs::create_dir_all(&root);
-            let Ok(log) = std::fs::OpenOptions::new().create(true).append(true).open(root.join("remote.log")) else {
+            let Ok(log) = open_log(&root.join("remote.log")) else {
                 return;
             };
             let Ok(log2) = log.try_clone() else { return };
@@ -970,6 +983,15 @@ pub fn runtime_python() -> Result<PathBuf, String> {
 fn stage_runtime(src_exe: &Path) -> Result<PathBuf, String> {
     // ★同時に 2 本が複製しないよう 1 本ずつ（起動直後の部品そろえと本体の起動が重なりうる・2026-10-07）。
     static STAGE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    // ★一度確かめた写しは、アプリが動いている間は覚えておく（2026-12-02 オーナー「ストレージに負荷をかけてしまう処理が含まれて
+    //   いないか」: 0.1.767 で D: に入れたアプリも写すようにした結果、Python を起こすたび（記録の送り・画像の画面の問い合わせ・
+    //   本体の起動）に D: のプログラムの 4,637 ファイルを走査していた）。版が変わればアプリは起動し直す＝覚えた物は古くならない。
+    static DONE: std::sync::Mutex<Option<(PathBuf, PathBuf)>> = std::sync::Mutex::new(None);
+    if let Some((src, staged)) = DONE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if src == src_exe && staged.is_file() {
+            return Ok(staged.clone());
+        }
+    }
     let _one = STAGE.lock().unwrap_or_else(|e| e.into_inner());
     let src_dir = src_exe.parent().ok_or("Python の場所を特定できません")?;
     // ★2026-12-01 夜: インストール先がデータ根（C:）と別のドライブなら、ASCII でも写しから動かす。オーナー機の D:（SATA の SSD）が
@@ -988,6 +1010,7 @@ fn stage_runtime(src_exe: &Path) -> Result<PathBuf, String> {
     if std::fs::read_to_string(&stamp).map(|s| s.trim() == want_s).unwrap_or(false) {
         let staged = dst_dir.join(PY_BIN);
         if staged.is_file() {
+            *DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some((src_exe.to_path_buf(), staged.clone()));
             return Ok(staged);
         }
     }
@@ -1005,6 +1028,7 @@ fn stage_runtime(src_exe: &Path) -> Result<PathBuf, String> {
         ));
     }
     let _ = std::fs::write(&stamp, want_s);
+    *DONE.lock().unwrap_or_else(|e| e.into_inner()) = Some((src_exe.to_path_buf(), staged.clone()));
     Ok(staged)
 }
 
@@ -1755,10 +1779,7 @@ async fn spawn_child(s: &Sidecar, key: &SpawnKey, model: &str) -> Result<Io, Str
 
     let log_path = crate::app_root().join("sidecar.log");
     let _ = std::fs::create_dir_all(crate::app_root());
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
+    let log = open_log(&log_path)
         .map_err(|e| format!("{} を開けません: {e}", log_path.display()))?;
     *lock(&s.log) = Some(log_path.clone());
 
@@ -1972,7 +1993,9 @@ pub async fn inject(text: String, force: bool, lane: Option<String>) -> Result<(
     let s = lane_slot(lane.as_deref()).ok_or_else(|| "このチャットは実行中ではありません".to_string())?;
     let mut guard = s.stdin.lock().await;
     let stdin = guard.as_mut().ok_or_else(|| "エンジンが動いていません".to_string())?;
-    let line = json!({ "v": 1, "type": "inject", "text": text, "force": force }).to_string() + "\n";
+    // ★送った端末は「pc」（2026-12-02）。別の機械の会話へ中継越しに送ると、相手の「追う」口が出どころの無い割り込みを
+    //   「android」とみなし、別の PC から送っても「Android から割り込み」と出ていた。この画面の会話では、画面が同じ文で重ねない。
+    let line = json!({ "v": 1, "type": "inject", "text": text, "force": force, "source": "pc" }).to_string() + "\n";
     stdin.write_all(line.as_bytes()).await.map_err(|e| format!("書き込めません: {e}"))?;
     stdin.flush().await.map_err(|e| format!("送れません: {e}"))?;
     Ok(())
@@ -2669,6 +2692,10 @@ async fn run_loop(
                     Signal::Line(t) => line_note(&out, &t),
                     Signal::Gate(t) => gate_note(&out, &t),
                     Signal::Live { text, gate } => live_note(&out, &text, gate),
+                    // ★割り込みは吹き出しで出す（2026-12-02 オーナー「通常のチャットを送っているように割り込みは表示してほしい」）。
+                    Signal::Interject { text, source, force } => {
+                        out.out("chat-interject", json!({ "text": text, "source": source, "force": force }));
+                    }
                     Signal::Unknown(t) => {
                         // 数えたうえで**出す**。旧実装は数えて stderr にしか書かず、
                         // 利用者の画面には一度も出なかった（＝実質「黙って捨てた」）。

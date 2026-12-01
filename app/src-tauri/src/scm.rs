@@ -146,7 +146,7 @@ pub async fn scm_status() -> Result<Value, String> {
         let Some(top) = top else {
             return Ok(json!({ "git": true, "repo": false, "ws": ws.display().to_string() }));
         };
-        let out = run(&top, &["status", "--porcelain=v1", "-z", "--branch", "--untracked-files=all"]).map_err(err_text)?;
+        let out = run(&top, &["status", "--porcelain=v1", "-z", "--branch", "--untracked-files=normal"]).map_err(err_text)?;
         let (head, files, truncated) = parse_status(&String::from_utf8_lossy(&out.stdout));
         Ok(json!({
             "git": true, "repo": true, "ws": ws.display().to_string(), "top": top.display().to_string(),

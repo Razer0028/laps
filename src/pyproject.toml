@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "laps"
-version = "0.1.768"
+version = "0.1.769"
 description = "L.A.P.S (Local Autonomous Persistent System) — a self-contained coding agent for local LLMs"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -61,7 +61,7 @@ include = ["laps*"]
 # ★oc/desktop_helper.cs は Desktop 道具の補助プログラムの元（Windows の csc.exe が利用者の機械で組み立てる）。
 # ★oc/skills/ は同梱の skills（SKILL.md・参考資料・台本。oc/skilltool.py が読む）。
 laps = ["skills/*/SKILL.md", "flows/*.md", "webui/index.html", "webui/app.js", "webui/styles.css",
-             "oc/desktop_helper.cs", "oc/skills/**/*", "webremote/*"]
+             "oc/desktop_helper.cs", "oc/skills/**/*", "webremote/*", "oc/construct_terms.json"]
 
 [tool.ruff]
 line-length = 100

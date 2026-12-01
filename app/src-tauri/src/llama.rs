@@ -743,10 +743,7 @@ pub async fn llama_start(app: AppHandle) -> Result<LlamaStatus, String> {
 
     // stdout/stderr はファイルへ。パイプにすると誰も読まないままバッファが埋まり、
     // サーバが書き込みでブロックして固まる。
-    let log_file = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&log_path)
+    let log_file = crate::sidecar::open_log(&log_path)      // 16MB を超えたら .old へ回す（2026-12-02）
         .map_err(|e| format!("{} を開けません: {e}", log_path.display()))?;
     let log_file2 = log_file
         .try_clone()
@@ -1283,7 +1280,7 @@ pub async fn llama_start_headless() -> Result<LlamaStatus, String> {
     *lock(&sup().backend) = backend;
 
     let log_path = crate::app_root().join("llama-server.log");
-    let log = std::fs::OpenOptions::new().create(true).append(true).open(&log_path)
+    let log = crate::sidecar::open_log(&log_path)
         .map_err(|e| format!("{} を開けません: {e}", log_path.display()))?;
     let log2 = log.try_clone().map_err(|e| format!("ログを複製できません: {e}"))?;
     *lock(&sup().log_path) = Some(log_path.clone());

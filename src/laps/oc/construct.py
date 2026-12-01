@@ -32,6 +32,7 @@ import re
 import sqlite3
 import threading
 import time
+import unicodedata
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -95,17 +96,80 @@ _STOP_JA = frozenset(["ください", "します", "しました", "している
                       "お願い", "以下", "以上", "場合", "必要", "可能", "今回", "前回", "全部", "一旦"])
 
 
+# ★表記の揺れ・送り仮名・言い換え（2026-12-02 Construct の研究・オーナー「Lapsのconstructの研究と強化を深くやらせておいて」）。
+#   引き当ての採点（scripts/eval_construct.py）で前後を比べる。LAPS_CONSTRUCT_FUZZY=0 で前の引き方に戻す。
+def fuzzy() -> bool:
+    return (os.environ.get("LAPS_CONSTRUCT_FUZZY") or "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+#: 送り仮名を挟む語（読み込み・書き換え・作り直し・立ち上げ）の芯＝漢字・かな 1〜2 字・漢字。今までは漢字が 1 字ずつに切れて落ちていた。
+#   ★間の仮名は連用形の 1 字だけ（読み込・作り直・立ち上・書き換・呼び出）。「入れた理由」「失敗した話」のように活用（た・して）を
+#   挟んだ 2 語を 1 語にすると、点数の分母が膨らんで正しい記憶の点数が薄まった（12-02 の採点で 3 問）。
+_OKURI = re.compile(r"[㐀-䶿一-鿿豈-﫿々]{1,2}[いきぎしじちぢにひびぴみりえけげせぜてでねへべぺめれ][㐀-䶿一-鿿豈-﫿々]{1,2}")
+_HIRA = re.compile(r"[ぁ-ゖ]")
+#: 送り仮名ではなく助詞（語と語のあいだ）。「読込が遅い」を 1 語にしない。
+_PARTICLES = frozenset("が の を に で は と も へ や か から まで より など ので のに には では とは にも でも".split())
+
+#: 開発でよく使う語の言い換え（カタカナ・漢字・英語）。問いの語がどれかに当たったら、残りも弱めの手掛かりとして足す。
+_SYNONYMS = [
+    ("キャッシュ", "cache"), ("サーバ", "server"), ("リポジトリ", "repository", "repo"), ("ブランチ", "branch"),
+    ("コミット", "commit"), ("コンテナ", "container"), ("データベース", "database"), ("デプロイ", "deploy"),
+    ("ドライバ", "driver"), ("ファームウェア", "firmware"), ("メモリ", "memory"), ("ディスク", "disk"),
+    ("ネットワーク", "network"), ("ポート", "port"), ("プロセス", "process"), ("スクリプト", "script"),
+    ("パッケージ", "package"), ("モジュール", "module"), ("ライブラリ", "library"), ("バックアップ", "backup"),
+    ("リストア", "restore", "復元"), ("証明書", "certificate"), ("設定", "config", "configuration", "settings"),
+    ("起動", "立ち上", "startup", "boot", "launch"), ("再起動", "restart", "reboot"), ("削除", "delete", "remove"),
+    ("再生成", "作り直", "再構築", "リビルド", "rebuild", "regenerate"), ("権限", "permission"),
+    ("依存", "dependency", "dependencies"), ("環境変数", "environment"), ("文字化け", "mojibake", "encoding"),
+    ("タイムアウト", "timeout"), ("接続", "connection", "connect"), ("認証", "authentication", "auth"),
+    ("更新", "update", "upgrade"), ("定期", "スケジュール", "schedule", "cron"), ("監視", "monitoring", "monitor"),
+    ("読み込", "読込", "load", "loading"), ("書き込", "書込", "write"), ("書き換", "書換", "rewrite"),
+    ("移行", "migration", "migrate"), ("容量", "capacity"), ("警告", "warning"), ("例外", "exception"),
+]
+def _load_terms() -> list[list[str]]:
+    """開発の語のカタカナ・漢字↔英語の表（oc/construct_terms.json・605 組・2026-12-02）。★採点の組を見ていない別の書き手が作った
+    一般の表（採点に合わせて語を足さない）。英語は 3 字以上・日本語は 2 字以上だけ（短い語は部分一致で別の語に当たる）。"""
+    try:
+        return json.loads((Path(__file__).with_name("construct_terms.json")).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+
+
+_SYN_OF: dict[str, tuple[str, ...]] = {}
+for _g in list(_SYNONYMS) + _load_terms():
+    for _t in _g:
+        k = str(_t).lower()
+        alts = [x.lower() for x in _g if x.lower() != k]
+        _SYN_OF[k] = tuple(dict.fromkeys(list(_SYN_OF.get(k, ())) + alts))
+
+
+def _specific(term: str) -> bool:
+    """1 つだけの当たりでも信じてよい、長く特定の物を指す言い換えの語か（英語 6 字以上・日本語 4 字以上）。"""
+    t = str(term or "")
+    return len(t) >= 6 if t.isascii() else len(t) >= 4
+
+
+def _kata_core(t: str) -> str:
+    """カタカナ語の末尾の長音を落とす（サーバー→サーバ）。落とした形は落とさない形の部分文字列＝両方に当たる。"""
+    core = t.rstrip("ー")
+    return core if len(core) >= 2 else t
+
+
 @dataclass
 class Cue:
     term: str          # 小文字（ASCII）か原文（日本語）
     weight: float      # 強さ（ファイル名・識別子が強い・2 文字の日本語は弱い）
     strong: bool       # 1 つだけでも当たりと見てよい手掛かりか
+    group: str = ""    # 言い換え・別の書き方の元の語（同じ組は 1 つの手掛かりとして数え、点数の分母にも入れない）
 
 
 def cues(text: str, limit: int = 12) -> list[Cue]:
     """文から手掛かりの語を取り出す。ファイル名・識別子・カタカナ語・漢字の語。一般の語は外す。"""
     out: dict[str, Cue] = {}
     s = str(text or "")
+    fz = fuzzy()
+    if fz:
+        s = unicodedata.normalize("NFKC", s)              # 全角の英数字（ＤＮＳ・２０８０）を半角に
     for m in _ASCII.finditer(s):
         tok = m.group(0).strip(".-_/\\")
         if len(tok) < 3:
@@ -132,6 +196,8 @@ def cues(text: str, limit: int = 12) -> list[Cue]:
             t = m.group(0)
             if t in _STOP_JA:
                 continue
+            if fz and rx is _KATA:
+                t = _kata_core(t)
             w = base if len(t) >= 3 else base * 0.7
             if t not in out or out[t].weight < w:
                 out[t] = Cue(t, w, len(t) >= 3)
@@ -141,8 +207,25 @@ def cues(text: str, limit: int = 12) -> list[Cue]:
                     piece = t[i:i + 3]
                     if piece not in out:
                         out[piece] = Cue(piece, 0.4, False)
-    ranked = sorted(out.values(), key=lambda c: (-c.weight, -len(c.term)))
-    return ranked[:limit]
+    syn: dict[str, Cue] = {}
+    if fz:
+        for m in _OKURI.finditer(s):                       # 読み込み→「読み込」（強い）と「読込」（同じ組・弱い）
+            t = m.group(0)
+            if "".join(_HIRA.findall(t)) in _PARTICLES:
+                continue
+            if t not in out:
+                out[t] = Cue(t, 0.7, len(t) >= 3)
+            bare = _HIRA.sub("", t)
+            if len(bare) >= 2 and bare not in out:
+                syn[bare] = Cue(bare, 0.5, False, group=t)
+    ranked = sorted(out.values(), key=lambda c: (-c.weight, -len(c.term)))[:limit]
+    if fz:
+        for c in ranked:                                   # 言い換え（キャッシュ↔cache・設定↔config）は元の語と同じ組・少し弱く
+            for alt in _SYN_OF.get(c.term.lower(), ())[:4]:
+                if alt not in out and alt not in syn:
+                    syn[alt] = Cue(alt, round(min(c.weight, 0.8) * 0.9, 3), c.strong, group=c.term)
+        ranked += [c for c in syn.values() if (c.group or c.term) in {x.term for x in ranked}]
+    return ranked
 
 
 # ── 置き場 ──────────────────────────────────────────────────────────────────
@@ -176,16 +259,68 @@ CREATE TABLE IF NOT EXISTS meta(k TEXT PRIMARY KEY, v TEXT NOT NULL);
 """
 
 
+class _Conn(sqlite3.Connection):
+    """使い回す接続（2026-12-02 オーナー「ストレージに負荷をかけてしまう処理が含まれていないか」）。旧: 呼ぶたびに開いて閉じ、
+    閉じるたびに WAL の補助ファイル（-wal・-shm）を作っては消していた（30 手番の走行で 28 回）。呼び手の close() は何もしない。
+    ★使うのは必ず _lock の中（このファイルのどの口も _lock を取ってから _connect する）。"""
+
+    def close(self) -> None:  # noqa: D401
+        return None
+
+    def really_close(self) -> None:
+        super().close()
+
+
+_CONNS: dict[str, sqlite3.Connection] = {}
+
+
 def _connect() -> sqlite3.Connection:
     p = db_path()
+    key = str(p)
+    con = _CONNS.get(key)
+    if con is not None and p.exists():
+        if con.in_transaction:                             # 前の口が例外で commit せずに抜けた残り（旧は close で巻き戻っていた）
+            con.rollback()
+        _migrate_text(con)
+        return con
+    if con is not None:                                    # 記憶庫が消された（試験・手で消した）＝作り直す
+        try:
+            con.really_close()
+        except sqlite3.Error:
+            pass
+        _CONNS.pop(key, None)
     p.parent.mkdir(parents=True, exist_ok=True)
-    con = sqlite3.connect(str(p), timeout=5)
+    con = sqlite3.connect(key, timeout=5, check_same_thread=False, factory=_Conn)
     try:
         con.execute("PRAGMA journal_mode=WAL")
     except sqlite3.DatabaseError:
         pass
     con.executescript(_SCHEMA)
+    _migrate_text(con)
+    _CONNS[key] = con
     return con
+
+
+_TEXT_VER = "2"                         # 照合用の文の作り方の版（2: 全角と半角を揃える・2026-12-02）
+_migrated: set[str] = set()
+
+
+def _migrate_text(con: sqlite3.Connection) -> None:
+    """古い記憶の照合用の文（text）を今の作り方で 1 回だけ作り直す。見分け（key）と中身は変えない。"""
+    path = str(db_path())
+    if path in _migrated:
+        return
+    try:
+        row = con.execute("SELECT v FROM meta WHERE k='text_ver'").fetchone()
+        if not (row and row[0] == _TEXT_VER):
+            rows = con.execute("SELECT id, gist, body, cues, loc FROM items").fetchall()
+            con.executemany("UPDATE items SET text=? WHERE id=?",
+                            [(_ntext(f"{g}\n{b}\n{c}\n{lc}"), i) for i, g, b, c, lc in rows])
+            con.execute("INSERT INTO meta(k,v) VALUES('text_ver',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v", (_TEXT_VER,))
+            con.commit()
+        _migrated.add(path)
+    except sqlite3.Error:
+        pass                            # 作り直せなくても引き当ては今までどおり動く
 
 
 def _redact(s: str) -> str:
@@ -205,6 +340,11 @@ def _norm(s: str) -> str:
     return re.sub(r"\s+", " ", str(s or "")).strip().lower()
 
 
+def _ntext(s: str) -> str:
+    """照合用の文（全角と半角を揃える）。★記憶の見分け（item_key）は _norm のまま（変えると取り込みのたびに二重に入る）。"""
+    return _norm(unicodedata.normalize("NFKC", str(s or "")))
+
+
 def item_key(kind: str, folder: str, gist: str) -> str:
     return hashlib.sha1(f"{kind}\x00{folder}\x00{_norm(gist)}".encode("utf-8")).hexdigest()
 
@@ -220,7 +360,7 @@ def _put(con: sqlite3.Connection, kind: str, gist: str, *, folder: str = "", bod
     folder = folder_key(folder) if folder else ""
     now = float(ts if ts is not None else time.time())
     cue_text = " ".join(c.term for c in cues(f"{gist}\n{body}\n{extra_cues}", limit=20))
-    text = _norm(f"{gist}\n{body}\n{cue_text}\n{loc}")
+    text = _ntext(f"{gist}\n{body}\n{cue_text}\n{loc}")
     key = item_key(kind, folder, gist)
     row = con.execute("SELECT id, uses FROM items WHERE key=?", (key,)).fetchone()
     if row and not touch:
@@ -345,23 +485,34 @@ def search(text: str = "", *, folder: str = "", kinds: tuple[str, ...] | None = 
             rows = []
         finally:
             con.close()
-    # 分母は重い順に 5 つの手掛かりの重さ（長い依頼で、関係のある記憶まで点数が薄まらないように）
-    total_w = sum(sorted((c.weight for c in cl), reverse=True)[:5]) or 1.0
+    # 分母は重い順に 5 つの手掛かりの重さ（長い依頼で、関係のある記憶まで点数が薄まらないように）。言い換えは数えない。
+    total_w = sum(sorted((c.weight for c in cl if not c.group), reverse=True)[:5]) or 1.0
     hits: list[Hit] = []
     for (iid, kind, ifolder, session, ts, source, status, gist, loc, uses, itext, n_hits, n_used, n_good, n_bad) in rows:
         if iid in exclude_ids:
             continue
-        matched = [c for c in cl if c.term.lower() in itext]
-        if not matched:
+        raw = [c for c in cl if c.term.lower() in itext]
+        if not raw:
             continue
-        glow = _norm(gist)
-        in_gist = [c for c in matched if c.term.lower() in glow]
+        glow = _ntext(gist)
+        best: dict[str, tuple[float, bool, Cue]] = {}      # 組（言い換え・別の書き方）ごとに一番良い当たり
+        for c in raw:
+            ing = c.term.lower() in glow
+            # 要旨での当たりは満点、本文だけの当たりは 0.4（2026-10-20 実物で試して: 作業の記録の答えの中に出た「MCP」だけで
+            #   関係の薄い作業が 0.77 で並んだ）。
+            val = c.weight * (1.0 if ing else 0.4)
+            g = c.group or c.term
+            if g not in best or val > best[g][0]:
+                best[g] = (val, ing, c)
+        matched = [b[2] for b in best.values()]
+        in_gist = [b[2] for b in best.values() if b[1]]
         # 当たりの強さ: 1 つだけなら、強い手掛かりが要旨に当たったときだけ（長い本文にたまたま出た語で引かない）。
-        if len(matched) == 1 and not (matched[0].strong and in_gist):
+        #   ★言い換え・別の書き方（group のある語）1 つだけの当たりでは返さない（2026-12-02 の採点: 当たらないはずの問いで
+        #   「ジョブ→job」「ロック→lock」だけで返し、誤りが 0.25→0.40 に増えた）。長く特定の物を指す語（firewall・
+        #   リバースプロキシ）なら 1 つでも返す（_specific）。
+        if len(matched) == 1 and not (matched[0].strong and in_gist and (not matched[0].group or _specific(matched[0].term))):
             continue
-        # 要旨での当たりは満点、本文だけの当たりは半分（2026-10-20 実物で試して: 作業の記録の答えの中に出た「MCP」だけで
-        #   関係の薄い作業が 0.77 で並んだ）。
-        cov = sum(c.weight * (1.0 if c in in_gist else 0.4) for c in matched) / total_w
+        cov = sum(b[0] for b in best.values()) / total_w
         cov = min(1.0, cov + 0.15 * max(0, len(in_gist) - 1))     # 複数の当たりのおまけは要旨での当たりだけ
         act = activation(_uses(uses), now)
         w_src = SOURCE_WEIGHT.get(source, 0.7) * STATUS_WEIGHT.get(status, 0.8)
@@ -570,11 +721,13 @@ def touch(iid: int, now: float | None = None) -> None:
 
 
 def note_correction(text: str, *, folder: str, request: str = "", action: str = "", session: str = "",
-                    now: float | None = None) -> tuple[int | None, bool]:
+                    now: float | None = None) -> tuple[int | None, str]:
     """利用者の訂正を覚える（出どころは利用者・いちばん強い重み）。何をしていた時の訂正か（元の依頼・直前の道具）も本文に残し、
-    似た依頼や操作のときに手掛かりで出るようにする。(id, 前にも似た訂正を受けていたか)。前にもあれば、その記憶も強める。"""
+    似た依頼や操作のときに手掛かりで出るようにする。(id, 前にも似た訂正を受けていたか: "" / "same"（同じ会話）/ "cross"（別の会話）)。
+    前にもあれば、その記憶も強める。★2026-12-02 同じ会話の言い直し（文脈に見えている）と、会話をまたいだ言い直し（記憶が効くべき
+    場面）を分けた（10-22〜の数えの 23% は両方を混ぜていた）。"""
     if not enabled() or not is_correction(text):
-        return None, False
+        return None, ""
     gist = _clip(text, 240)
     prior = search(gist, folder=folder, kinds=("correction",), limit=1, min_score=0.55, now=now)
     body = (f"訂正: {_clip(text, 600)}\n元の依頼: {_clip(request, 300)}\n"
@@ -582,7 +735,9 @@ def note_correction(text: str, *, folder: str, request: str = "", action: str = 
     iid = add("correction", gist, folder=folder, body=body, source="user", session=session, ts=now)
     if prior and prior[0].id != iid:
         touch(prior[0].id, now)
-    return iid, bool(prior)
+    if not prior:
+        return iid, ""
+    return iid, ("same" if session and prior[0].session == session else "cross")
 
 
 # ── 会話をまたぐやり残し（6/7・展望記憶）─────────────────────────────────────────
@@ -931,6 +1086,13 @@ def open_memory(iid: int, why: str, *, folder: str = "", now: float | None = Non
             con.execute("UPDATE items SET used=used+1, uses=? WHERE id=?",
                         (json.dumps((_uses(uses) + [now])[-20:]), iid))
             nb = _neighbors(con, [iid]).get(iid, ("", None, None))
+            # ★どの作業の時に分かった事か（2026-12-02 Construct の研究）: 帳面から取った事実・行き止まりは要旨 1 行だけで本文が無く、
+            #   今の作業に当てはまるかをモデルが決めにくかった。同じ会話の作業の記録（依頼と結果）を 1 行添える。
+            origin = ""
+            if kind in ("fact", "dead_end") and session:
+                ep = con.execute("SELECT gist FROM items WHERE kind='episode' AND session=? AND id<>? ORDER BY ts LIMIT 1",
+                                 (session, iid)).fetchone()
+                origin = ep[0] if ep else ""
             con.commit()
         finally:
             con.close()
@@ -941,6 +1103,8 @@ def open_memory(iid: int, why: str, *, folder: str = "", now: float | None = Non
     b = str(body or "").strip()
     if b and _norm(b) != _norm(gist):
         text.append(_clip(b, OPEN_CHARS) if len(b) > OPEN_CHARS else b)
+    if origin:
+        text.append(f"Found during: {_clip(re.split(r'・(?:書き換え|確かめ):', origin)[0], 160)}")
     if loc:
         text.append(f"Details: {loc}")
     tail = _links_line(nb[0], gist + "\n" + b, set(), nb[1], nb[2])

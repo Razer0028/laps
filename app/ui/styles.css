@@ -3014,3 +3014,11 @@ body[data-view] .convo__tm.is-on::after{ content:""; position:absolute; right:-2
 body[data-view] .convos.is-drop-out{ box-shadow:inset 0 0 0 1px var(--line-2); border-radius:6px; }
 body[data-view] .convo-group--sec.is-drop-out::after{ flex:0 1 auto; min-width:0; margin:0 8px 0 0; overflow:hidden; text-overflow:ellipsis;
   white-space:nowrap; font-weight:400; }
+
+/* ★割り込みは普通の発言と同じ吹き出し（2026-12-02 オーナー「通常のチャットを送っているように割り込みは表示してほしい」）。
+   走行の線の中の送った位置に置く。下の一言は要るときだけ（まだ渡していない・送れなかった・別の端末から）。 */
+.msg--inject{ flex-direction:column; align-items:flex-end; margin:var(--s3) 0; }
+.msg--inject .bubble{ max-width:80%; }
+.msg--inject.is-queued .bubble{ opacity:.62; }
+.msg__cap{ margin-top:4px; font-size:12px; line-height:1.4; color:var(--text-3); }
+.msg__cap.is-bad{ color:var(--red-text); }

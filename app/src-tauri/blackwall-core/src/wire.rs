@@ -412,7 +412,13 @@ pub fn notice_view(kind: &str, message: Option<&str>, p: &Value) -> Option<Notic
     //   この画面から送った割り込みは source が "app" か空（画面側が自分で吹き出しを出す）。
     let text = match (kind, s(p, "source")) {
         ("injected", Some(src)) if !src.is_empty() && src != "app" => {
-            let who = if src == "android" { "Android" } else { src };
+            let who = match src {
+                "android" => "Android",
+                "web" => "ウェブ版",
+                "pc" => "別の PC",
+                "remote" => "別の端末",
+                other => other,
+            };
             text.map(|t| format!("{who} から割り込み: {t}"))
         }
         _ => text,

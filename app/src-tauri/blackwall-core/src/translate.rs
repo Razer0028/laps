@@ -44,6 +44,10 @@ pub enum Signal {
     ///   `options` と同じ長さ。読まないと**選択肢の意味が画面に出ない**まま
     ///   利用者が当てずっぽうで押すことになる。
     Ask { id: String, question: String, options: Vec<String>, descriptions: Vec<String> },
+    /// 本体が受け取った利用者の割り込み（2026-12-02）。画面は普通の発言と同じ吹き出しで、届いた位置に出す。
+    /// `source` は送った端末（"app"・"pc"・"android"・"web"・"remote"）。旧: 「Android から割り込み: …」の 1 行にして
+    /// 普通の知らせとして流し、答えの下に帯が積もっていた（オーナー 2026-12-02）。
+    Interject { text: String, source: String, force: bool },
     /// 問いが閉じた（答えた・時間切れ・止めた・強制割り込み）。画面の問いの箱を消す。
     /// ★2026-10-16 監査: 本体（serve.py `_ask`）が `notice kind=ask_closed` を出すまで、時間切れや
     ///   「止める」の後も箱が残り、押しても届かない答えを受け付けていた。
@@ -307,6 +311,16 @@ pub fn interpret(v: &Value, fold: &mut Fold) -> Vec<Signal> {
                 //   端末版も `_CONTEXT_KINDS` に `"notice"` を入れて同じ扱いにしている。
                 //   ここで "" のままにすると**未知扱い**になり、正常な行が診断に並ぶ。
                 .unwrap_or("notice");
+            // 利用者の割り込み（serve.py の notice kind=injected）。帯の文にせず、吹き出しの合図で渡す（2026-12-02）。
+            if kind == "injected" {
+                let text = text_field(p, &["message", "text"]).unwrap_or("").to_string();
+                if text.trim().is_empty() {
+                    return vec![];
+                }
+                let source = text_field(p, &["source"]).unwrap_or("").to_string();
+                let force = p.get("force").or_else(|| v.get("force")).and_then(Value::as_bool).unwrap_or(false);
+                return vec![Signal::Interject { text, source, force }];
+            }
             // 問いが閉じた（serve.py `_ask`）。文は出さず、画面の箱を消す合図だけ渡す。
             if kind == "ask_closed" {
                 let id = text_field(p, &["ask"]).unwrap_or("").to_string();
@@ -770,5 +784,21 @@ mod tests {
             sig(r#"{"v":1,"type":"notice","id":"r1","kind":"ask_closed","ask":"a3","reason":"timeout"}"#, &mut f),
             vec![Signal::AskClosed { id: "a3".into() }]
         );
+    }
+
+    /// ★2026-12-02 オーナー「通常のチャットを送っているように割り込みは表示してほしい」・「リモートの PC から割り込んでいるのに
+    ///   Android からの割り込みという判定になる」: 割り込みは帯の文（「Android から割り込み: …」）にせず、吹き出しの合図で渡す。
+    #[test]
+    fn 割り込みは吹き出しの合図で渡し帯にしない() {
+        let mut f = Fold::default();
+        assert_eq!(
+            sig(r#"{"v":1,"type":"notice","id":"r1","kind":"injected","message":"表で見せて","force":false,"source":"pc"}"#, &mut f),
+            vec![Signal::Interject { text: "表で見せて".into(), source: "pc".into(), force: false }]
+        );
+        assert_eq!(
+            sig(r#"{"v":1,"type":"notice","id":"r1","kind":"injected","message":"止めて","force":true,"source":""}"#, &mut f),
+            vec![Signal::Interject { text: "止めて".into(), source: "".into(), force: true }]
+        );
+        assert_eq!(sig(r#"{"v":1,"type":"notice","id":"r1","kind":"injected","message":"  "}"#, &mut f), vec![]);
     }
 }

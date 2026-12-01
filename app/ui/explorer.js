@@ -105,6 +105,7 @@
   window.bwFileKind = fileKind;          // 試験とほかの一覧から使う
 
   const S = {
+    scanMs: 0, lastScan: 0,        // git status の 1 回の時間と最後の時刻（2026-12-02・遅ければ間を延ばす）
     st: null, err: "", loading: false, key: "", msg: "", armed: "",
     sel: null, diff: null, diffErr: "",                             // 開いている差分
     files: null, filesWs: "", filesAt: 0, tree: null, open: new Set([""]),   // フォルダーの木（files は Quick Open 用の全体の一覧）
@@ -160,14 +161,15 @@
   async function refresh() {
     if (S.loading || !T) return;
     S.loading = true;
+    const t0 = performance.now();
     try { S.st = await inv("scm_status"); S.err = ""; }
     catch (e) { S.st = null; S.err = String(e?.message || e); }
-    finally { S.loading = false; }
+    finally { S.loading = false; S.scanMs = performance.now() - t0; S.lastScan = Date.now(); }
     if (S.sel && !(S.st?.files || []).some((f) => f.path === S.sel.path)) { S.sel = null; S.diff = null; }
     paintBadges();
     // ★変わっていなければ描き直さない（6 秒ごとに作り直すと、コミット メッセージを打っている途中で欄が消える）。
     const key = JSON.stringify([S.err, S.st?.repo, S.st?.git, S.st?.head, S.st?.files]);
-    if (key !== S.key) { const first = !S.key; S.key = key; if (!first) refreshDirs(); if (shown()) rerender(); }
+    if (key !== S.key) { const first = !S.key; S.key = key; if (!first && shown()) refreshDirs(); if (shown()) rerender(); }
     if (S.tabs.length && editorVisible()) checkDisk();   // 開いているファイルをエージェントが書き換えたら読み直す
   }
 
@@ -1294,10 +1296,15 @@
     }
   }
 
-  /* 実行中に変わったファイルが早く出るように、見ている間は 6 秒ごと。見ていなくても状態バーの数は 30 秒ごと。 */
-  let tick = 0;
-  setInterval(() => { tick++; if (shown() || tick % 5 === 0) refresh(); }, 6000)?.unref?.();
-  window.addEventListener("focus", () => refresh());
+  /* ★見ている間（欄が出ていて、窓が前面）だけ 6 秒ごと。1 回が遅ければ（大きい作業フォルダ）間を延ばす。見ていない間は走らせない
+   *   （2026-12-02 オーナー「ストレージに負荷をかけてしまう処理が含まれていないか…明らかにおかしい」: 欄を閉じていても 30 秒ごとに、
+   *   作業フォルダ全体を git status で走査していた＝大量のファイルを置いた D: を走行中ずっと読み続けた）。窓に戻ったら 1 回見る。 */
+  setInterval(() => {
+    if (!shown() || document.hidden || !document.hasFocus()) return;
+    if (Date.now() - S.lastScan < Math.max(6000, (S.scanMs || 0) * 20)) return;
+    refresh();
+  }, 6000)?.unref?.();
+  window.addEventListener("focus", () => { if (Date.now() - S.lastScan > 3000) refresh(); });
 
   window.bwX = {
     refresh, renderSections, renderDiff, closeDiff, branchMenu, loadFiles, qpFiles,

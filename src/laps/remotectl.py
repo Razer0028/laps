@@ -47,7 +47,7 @@ FS_LIST_MAX = 2000
 #: 差分の上限（字）
 GIT_DIFF_MAX = 256 * 1024
 #: アプリの心拍がこれより古ければ「アプリは動いていない」
-APP_STALE_SECS = 10.0
+APP_STALE_SECS = 45.0                # ★2026-12-02 アプリの心拍を 2 秒→15 秒にした（書き込みを減らす）ので 10→45 秒
 
 #: アプリ側の操作で、既定（120 秒）より長く待つ物
 _APP_TIMEOUTS = {
@@ -74,7 +74,7 @@ class AppBridge:
     置く物（どちらも一時名で書いてから名前を替える＝読みかけを掴ませない）:
       req-<id>.json … {"id", "op", "args", "ts"}（こちらが置く・アプリが読んで消す）
       res-<id>.json … {"id", "ok", "result" | "error"}（アプリが置く・こちらが読んで消す）
-      app.json      … アプリの心拍 {"pid", "version", "ts", "ops": [...]}（2 秒ごと）
+      app.json      … アプリの心拍 {"pid", "version", "ts", "ops": [...]}（15 秒ごと・2026-12-02 まで 2 秒）
     """
 
     def __init__(self, home: Path) -> None:

@@ -558,6 +558,11 @@ impl Cursor {
     fn save(&self) {
         let body = json!({ "v": 1, "days": self.0 }).to_string();
         let p = cursor_path();
+        // ★中身が同じなら書かない（2026-12-02 オーナー「ストレージに負荷をかけてしまう処理が含まれていないか」: 送る物が無くても
+        //   30 秒ごとに一時ファイルを書いて置き換えていた＝1 日約 2,900 回）。
+        if std::fs::read_to_string(&p).map(|t| t == body).unwrap_or(false) {
+            return;
+        }
         let tmp = p.with_extension("json.tmp");
         // 一時ファイル→置き換え。半端な控えを残すと、次回に**送った分をもう一度**送る
         //（害は無いが、サーバ側で重複が増えて調査が濁る）。

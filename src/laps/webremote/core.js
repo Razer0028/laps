@@ -363,8 +363,8 @@ function onNotice(s, ev, kind, nowMs) {
   if (kind === "inject_taken") return s;   // 本体が差し込みを読んだ（2026-11-16・差し込みは別に出ているので重ねない）
   if (kind === "injected" && msg) {
     // ★割り込み（アプリ・スマホ・ウェブのどこから送った物でも serve がこの通知で返す）。
-    //   ウェブ版はデスクトップと同じく、吹き出しの中のいまの位置に「interjected: …」で出す（view.js）。
-    return append(closeAll(s), { kind: "inject", key: `n${ev.seq}`, text: msg, force: !!ev.force });
+    //   ウェブ版はデスクトップと同じく、普通の発言と同じ吹き出しで、届いた位置に出す（view.js・2026-12-02）。
+    return append(closeAll(s), { kind: "inject", key: `n${ev.seq}`, text: msg, force: !!ev.force, source: String(ev.source || "") });
   }
   if (NOTICE_HIDDEN.has(kind)) return s;
   let level = NOTICE_LEVEL[kind] || "dim";

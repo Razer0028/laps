@@ -294,7 +294,14 @@ function bwTurnIn(p) {
 }
 function bwPartNode(it) {
   if (it.kind === "answer") { const n = document.createElement("div"); n.className = "live"; return { el: n, item: null }; }
-  if (it.kind === "tools" || it.kind === "inject") return bwRailPart();
+  if (it.kind === "tools") return bwRailPart();
+  if (it.kind === "inject") {
+    // ★割り込みは普通の発言と同じ吹き出し（2026-12-02 オーナー「通常のチャットを送っているように割り込みは表示してほしい」）。
+    const n = document.createElement("div");
+    n.className = "msg msg--user msg--inject";
+    n.innerHTML = '<div class="bubble"></div><div class="msg__cap" hidden></div>';
+    return { el: n, item: null };
+  }
   const n = document.createElement("p");
   n.className = "notice";
   return { el: n, item: null };
@@ -309,9 +316,12 @@ function bwPaintPart(p, it, s, sp) {
     return;
   }
   if (it.kind === "inject") {
-    const t = p.turn || (p.turn = bwTurnIn(p));
-    t.kind = "you"; t.say = it.text; t.v = "You"; t.res = it.force ? "interrupted" : "interjected";
-    paintRailTurn(t);
+    p.el.querySelector(".bubble").textContent = it.text;
+    // 別の端末から届いた物だけ、どこからかを小さく添える（ウェブ版から送った物は添えない）。
+    const from = it.source && it.source !== "web" && typeof injectFrom === "function" ? injectFrom(it.source) : "";
+    const cap = p.el.querySelector(".msg__cap");
+    cap.textContent = from ? `${from} から` : "";
+    cap.hidden = !from;
     return;
   }
   // 注記: bad＝門・失敗（赤の左線）。それ以外は素。

@@ -24,6 +24,7 @@ _CACHE_PART = {".pytest_cache", "__pycache__", ".ruff_cache", ".mypy_cache", "no
 def _is_cache(path: str) -> bool:
     """道具が勝手に作る物（pytest の控えなど）。「新しいファイル」と数えない。"""
     return bool(_CACHE_PART & set(str(path).replace("\\", "/").split("/")))
+_FILE_TOOLS = ("Read", "Edit", "Write", "MultiEdit", "NotebookEdit")
 PROGRESS_EVERY = 300.0             # 長い走行の途中で作業ログを更新する間隔（途中で止められても記録が残るように）
 
 
@@ -51,6 +52,8 @@ class Memory:
         self.run_id = f"{session}-{int(self.started)}"
         self.lessons: Any = None
         self.snap: dict | None = None
+        self.snap_cost = 0.0                # 作業フォルダを 1 回数えるのにかかった秒（大きければ間をあける）
+        self.snap_at = 0.0
         self.changes: dict[str, set] = {"created": set(), "modified": set(), "deleted": set()}
         self.recite_at = 0
         self.recite_snap: dict | None = None
@@ -62,6 +65,13 @@ class Memory:
         self.calls: list[tuple[int, str, bool]] = []
         self.n = 0
         self.last_step: list[str] = []
+        # ★呼ぶべき場面の数え（2026-12-02 Construct の研究・オーナー「constructの研究と強化を深く」）: 10-30 の作り直しで
+        #   shadow_* を本体へ移し忘れ、Gyro-M の 277 走行で「当たる記憶があったのに呼ばなかった」を測れていなかった。モデルには見せない。
+        self.shadow: set[int] = set()       # 呼ぶべき場面で当たった記憶の id
+        self.shadow_at = 0                  # 初めて当たった道具の番号（その後に Construct を呼んだかを見る）
+        self.shadow_n = 0                   # 走行の中で探した回数（上限 SHADOW_MAX）
+        self.touched: set[str] = set()      # この走行で初めて触ったファイル
+        self.recalled_at: list[int] = []    # Construct を呼んだ道具の番号
 
     def count(self, key: str, n: int = 1) -> None:
         self._count(key, n)
@@ -95,6 +105,7 @@ class Memory:
                 if fd:
                     parts.append(fd)
                     self.count("findings_loaded")
+        self._shadow("start", construct.shadow_start(request, self.ws, context=parts, session=self.sid))
         # 依頼の始めに、強く当たる記憶を断片で添える（2026-11-20・続きの依頼でも・添えるのは依頼の後ろ＝前の文字列は変えない）
         blk, ids = construct.start_block(request, self.ws, context=parts, session=self.sid)
         if blk:
@@ -116,6 +127,8 @@ class Memory:
             self.count("construct_correction")
             if repeated:
                 self.count("construct_correction_repeat")
+                if repeated == "cross":         # 別の会話で受けた訂正をまた受けた＝記憶が効くべきだった場面（2026-12-02）
+                    self.count("construct_correction_repeat_cross")
 
     # ── 道具 ──────────────────────────────
     @_quiet("")
@@ -147,10 +160,34 @@ class Memory:
                 self.count("lesson_web_nudge")
         if construct.enabled():
             if name == "Construct":
+                self.recalled_at.append(self.n)
                 self._watch_recall(inp, ok, text)
-            elif len(self.calls) < 400:
-                self.calls.append((self.n, construct.call_text(name, inp)[:600], ok))
+            else:
+                if len(self.calls) < 400:
+                    self.calls.append((self.n, construct.call_text(name, inp)[:600], ok))
+                if not ok:
+                    self._shadow("fail", construct.shadow_failure(name, inp, text, folder=self.ws, session=self.sid))
+                path = str(inp.get("file_path") or inp.get("path") or "") if name in _FILE_TOOLS else ""
+                if path and path not in self.touched and not _is_cache(path):
+                    self.touched.add(path)
+                    self._shadow("file", construct.shadow_file(path, folder=self.ws, session=self.sid))
         return note
+
+    SHADOW_MAX = 40                    # 1 走行で探す回数の上限（失敗が続く走行で時間を足さない）
+
+    def _shadow(self, where: str, ids) -> None:
+        """呼ぶべき場面で当たる記憶があったかを数える（見せない）。where: start（依頼）・fail（道具の失敗）・file（初めてのファイル）。"""
+        if where != "start":
+            self.shadow_n += 1
+            if self.shadow_n > self.SHADOW_MAX:
+                return
+        new = [i for i in (ids or []) if i not in self.shadow]
+        if not new:
+            return
+        self.count(f"construct_shadow_{where}")
+        self.shadow.update(new)
+        if not self.shadow_at:
+            self.shadow_at = max(self.n, 1)
 
     def _watch_recall(self, inp: dict, ok: bool, text: str) -> None:
         """思い出した記憶が効いたかを走行の終わりに返すために、開いた物を控える。"""
@@ -174,7 +211,16 @@ class Memory:
         from ..oc import worklog
         if not changed or self.snap is None:
             return ""
+        # ★大きい作業フォルダは毎手番は数えない（2026-12-02 オーナー「ストレージに負荷をかけてしまう処理が含まれていないか」:
+        #   ファイルが変わりうる手番のたびに作業フォルダ全体（最大 5 万・最長 2 秒）を数え直していた＝3 万ファイルで 30 手番に 36 万回
+        #   の stat）。1 回が 0.25 秒を超えたら、その 60 倍（最長 60 秒）あける。変化は次に数えた時にまとめて出る。
+        now = time.monotonic()
+        if self.snap_cost > 0.25 and now - self.snap_at < min(60.0, self.snap_cost * 60):
+            self.count("worklog_snap_skipped")
+            return ""
+        t0 = time.monotonic()
         new = worklog.snapshot(self.ws)
+        self.snap_cost, self.snap_at = time.monotonic() - t0, now
         if new is None:
             self.snap = None
             self.count("ws_disabled")
@@ -289,6 +335,12 @@ class Memory:
         from ..oc import construct
         if not construct.enabled():
             return
+        if self.shadow:                     # 呼ぶべき場面があった走行: その後に呼んだか・当たった記憶を見たか（見せずに数える）
+            self.count("construct_shadow_runs")
+            if any(n >= self.shadow_at for n in self.recalled_at) or (self.recalled_at and self.shadow_at <= 1):
+                self.count("construct_shadow_followed")
+            if self.shadow & (set(self.shown) | set(self.opened)):
+                self.count("construct_shadow_seen")
         if self.opened:
             entries = []
             for iid, (trig, at) in self.opened.items():

@@ -75,7 +75,8 @@ pub fn start(app: AppHandle) {
             // ほかの端末の会話の変わり目（名乗り役が書く peer-events.ndjson）を画面と通知へ。
             crate::peers::poll(&app, &mut peer_tail);
             let now = now_secs();
-            if now - last_beat >= 2.0 {
+            // ★15 秒ごと（2026-12-02・旧 2 秒＝1 日 4 万 3 千回の書き直し）。読み手（laps/remotectl.py）は 45 秒で古いとみなす。
+            if now - last_beat >= 15.0 {
                 beat(&d);
                 last_beat = now;
             }

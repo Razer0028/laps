@@ -271,13 +271,34 @@ def _gh_tree(owner: str, repo: str) -> list[str]:
     if isinstance(c, dict) and _time.time() - float(c.get("t") or 0) < _TREE_TTL:
         return list(c.get("paths") or [])
     api = (os.environ.get("LAPS_GITHUB_API") or "https://api.github.com").rstrip("/")
+    paths: list[str] = []
+    truncated = False
     try:
         req = _ur.Request(f"{api}/repos/{owner}/{repo}/git/trees/HEAD?recursive=1",
                           headers={"User-Agent": "blackwall-skill", "Accept": "application/vnd.github+json"})
         with _ur.urlopen(req, timeout=15) as r:
             d = _json.loads(r.read(8 * 1024 * 1024).decode("utf-8", "replace"))
         paths = [x.get("path") for x in d.get("tree") or [] if str(x.get("path") or "").endswith("SKILL.md")]
-    except Exception:  # noqa: BLE001 — 回数の上限（60 回/時）などは決まった場所を試す
+        truncated = bool(d.get("truncated"))       # 大きい repo は木が途中で切れる（GitHub の上限）→ 下の一覧も足す
+    except Exception:  # noqa: BLE001 — 下の jsDelivr へ
+        paths = []
+    if not paths or truncated:
+        # ★2026-12-01 走行の記録: 外のスキルの読み込みが 7 回「no SKILL.md found」で外れた（skill/godot・plugins/<x>/skills/<n> の
+        #   ような深い所）。開発機 からは同じ名前が全部読めた＝利用者の機械で GitHub の木の API（認証なしで 60 回/時）が使えず、
+        #   決まった浅い場所だけを試していた。jsDelivr のファイル一覧（回数の上限なし・公開の repo だけ）で探し直す。
+        try:
+            cdn = (os.environ.get("LAPS_JSDELIVR_API") or "https://data.jsdelivr.com").rstrip("/")
+            req = _ur.Request(f"{cdn}/v1/packages/gh/{owner}/{repo}@HEAD?structure=flat",
+                              headers={"User-Agent": "blackwall-skill"})
+            with _ur.urlopen(req, timeout=15) as r:
+                d = _json.loads(r.read(8 * 1024 * 1024).decode("utf-8", "replace"))
+            more = [str(x.get("name") or "").lstrip("/") for x in d.get("files") or []
+                    if str(x.get("name") or "").endswith("SKILL.md")]
+            paths = paths + [p for p in more if p not in paths]
+        except Exception:  # noqa: BLE001 — どちらも取れなければ決まった場所を試す（切れた木だけでもあればそれを使う）
+            if not paths:
+                return []
+    if not paths:
         return []
     trees[key] = {"paths": paths[:2000], "t": _time.time()}
     _cache_save(cache)
@@ -292,7 +313,10 @@ def _outside_read(spec: str, cap: int = 20000) -> ToolResult:
         return ToolResult("Error: name must be <owner/repo@skill> (as shown by the search).", ok=False, kind="error")
     o, r, sk = m.groups()
     # ★2026-11-16: 置き場所は GitHub の木から探す（plugins/<x>/skills/<name>/SKILL.md のような深い所を読めなかった）。
-    found = [p for p in _gh_tree(o, r) if p.endswith(f"/{sk}/SKILL.md") or p == f"{sk}/SKILL.md"]
+    tree = _gh_tree(o, r)
+    found = [p for p in tree if p.endswith(f"/{sk}/SKILL.md") or p == f"{sk}/SKILL.md"]
+    if not found:                       # 名前の大文字小文字だけの違い
+        found = [p for p in tree if p.lower().endswith(f"/{sk.lower()}/skill.md") or p.lower() == f"{sk.lower()}/skill.md"]
     tries = [("HEAD", p) for p in found[:2]] + [(br, p) for br in ("main", "master")
                                                 for p in (f"skills/{sk}/SKILL.md", f"{sk}/SKILL.md", f".claude/skills/{sk}/SKILL.md", "SKILL.md")]
     for br, p in tries:

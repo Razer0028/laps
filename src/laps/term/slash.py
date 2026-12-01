@@ -414,7 +414,9 @@ def _scan_user(lines: Iterable[str], n: int) -> str:
             if marked:
                 last_marked = text
     s = " ".join((last_marked or last_any).split())
-    return s if len(s) <= n else s[:n] + "…"
+    # ★列の幅で切る（日本語は 1 字 2 列・字数で切ると 60 字で 120 列になり、狭い枠で折り返した・2026-11-28 の敵対レビュー）
+    from rich.cells import cell_len, set_cell_size
+    return s if cell_len(s) <= n else set_cell_size(s, max(1, n - 1)) + "…"
 
 
 def _last_user_text(messages_path: Path, n: int = RESUME_SNIPPET) -> str:
@@ -457,9 +459,52 @@ def list_sessions(home: str | None, limit: int = RESUME_LIST_N) -> list[dict]:
             mtime = mp.stat().st_mtime if mp.exists() else (root / sid).stat().st_mtime
         except OSError:
             mtime = 0.0
-        rows.append({"id": sid, "mtime": mtime, "last": _last_user_text(mp) if mp.exists() else ""})
+        rows.append({"id": sid, "mtime": mtime, "_mp": mp})
     rows.sort(key=lambda r: r["mtime"], reverse=True)
-    return rows[:limit]
+    rows = rows[:limit] if limit else rows
+    # ★最後の発言は表示する分だけ読む（前は全部の記録の末尾を読んでから切っていた・2026-11-28 の敵対レビュー）
+    for r in rows:
+        mp = r.pop("_mp")
+        r["last"] = _last_user_text(mp) if mp.exists() else ""
+    return rows
+
+
+def short_id(sid: str) -> str:
+    """セッションの短い呼び名（末尾の 6 字・id の作りは YYYYMMDD_HHMMSS_<6 字の乱数>）。"""
+    return sid.rsplit("_", 1)[-1] if "_" in sid else sid[-6:]
+
+
+def resolve_session(home: str | None, arg: str, shown: list[str] | None = None) -> tuple[str | None, str]:
+    """`/resume` と `--resume` の引数を、在るセッション 1 つに決める（2026-11-28 オーナー「resume とかも ID 長すぎて入力するの面倒」）。
+
+    受ける形: 全部の id／番号（直前に出した一覧の何番目・一覧を出していなければ新しい順）／`last`・`-`（いちばん新しい）／
+    id の一部（末尾の 6 字など・4 字以上）。★当たりが 2 つ以上なら選ばずに候補を返す。★在るセッションの中からしか選ばない。
+    返り値は (id, エラーの文)。"""
+    from laps.session import is_valid_session_id
+    a = (arg or "").strip().lstrip("#")
+    if not a:
+        return None, "続けるセッションを指定してください（/resume で一覧）"
+    rows = list_sessions(home, limit=0)
+    ids = [r["id"] for r in rows]
+    if a in ("last", "-", "latest", "最新"):
+        return (ids[0], "") if ids else (None, "セッションはまだありません")
+    if a.isdigit() and len(a) <= 3:
+        order = shown or ids
+        n = int(a)
+        if 1 <= n <= len(order) and order[n - 1] in ids:
+            return order[n - 1], ""
+        return None, f"{n} 番は一覧にありません（/resume で一覧）"
+    if a in ids:
+        return a, ""
+    if not is_valid_session_id(a) or len(a) < 4:
+        return None, f"セッションの指定が短すぎるか不正です: {a!r}（番号・last・id の末尾 6 字など）"
+    hits = [i for i in ids if a in i]
+    if len(hits) == 1:
+        return hits[0], ""
+    if not hits:
+        return None, f"{a!r} に当たるセッションはありません（/resume で一覧）"
+    more = "・".join(short_id(i) for i in hits[:8]) + (f" ほか {len(hits) - 8} 件" if len(hits) > 8 else "")
+    return None, f"{a!r} に当たるセッションが {len(hits)} 件あります: {more}（もう少し長く・番号で指定）"
 
 
 # --------------------------------------------------------------------------
@@ -962,21 +1007,29 @@ def _cmd_clear(ctx: Any, args: str) -> None:
     if ev is not None:
         ev.clear()
     _say(ctx, "新しいチャット（ここより上はエンジンに渡りません）", T.S_META)
-    _dim(ctx, "  → 続きから始めるなら /resume <id>")
+    _dim(ctx, "  → 続きから始めるなら /resume（一覧から番号で選べます）")
     _reprint_header(ctx)
 
 
 def _cmd_resume(ctx: Any, args: str) -> None:
+    home = _client_home(ctx)
     if args:
-        from ..session import is_valid_session_id
-        if not is_valid_session_id(args):
-            _bad(ctx, f"session id が不正です: {args!r}（一覧の id をそのまま渡してください）")
+        sid, err = resolve_session(home, args, getattr(ctx, "_resume_rows", None))
+        if not sid:
+            _bad(ctx, err)
             return
-        ctx.session = args
-        _say(ctx, f"session → {args}（次の send から続き）")
+        ctx.session = sid
+        last = ""
+        try:
+            last = next((r["last"] for r in list_sessions(home, limit=0) if r["id"] == sid), "")
+        except Exception:
+            pass
+        _say(ctx, f"セッション {short_id(sid)} の続きから（{sid}）", T.S_META)
+        if last:
+            _dim(ctx, f"  最後の依頼: {last}")
         return
     try:
-        rows = list_sessions(_client_home(ctx))
+        rows = list_sessions(home)
     except Exception as e:
         _bad(ctx, f"一覧を読めません: {e}")
         return
@@ -984,19 +1037,20 @@ def _cmd_resume(ctx: Any, args: str) -> None:
         # ★空状態には「次の一手」を置く（ui-ux-design §2・最重要条項）。
         #   「まだありません」だけだと、壊れているのか、これからなのか分からない。
         _dim(ctx, "(セッションはまだありません)")
-        _dim(ctx, "  → 何か話しかけると最初のセッションができます。"
-                  "続きから始めるときは /resume <id>。")
+        _dim(ctx, "  → 何か話しかけると最初のセッションができます。")
         return
-    for r in rows:
+    ctx._resume_rows = [r["id"] for r in rows]
+    for i, r in enumerate(rows, 1):
         t = Text()
         when = time.strftime("%m-%d %H:%M", time.localtime(r["mtime"])) if r["mtime"] else "     "
         mark = "*" if r["id"] == ctx.session else " "
-        t.append(f"{mark} {r['id']}  ", style=f"bold {T.TEXT}")
+        t.append(f"{mark}{i:>2}  ", style=f"bold {T.TEXT}")
         t.append(when + "  ", style=T.S_DIM)
-        t.append(r["last"], style=T.S_META)
+        t.append(short_id(r["id"]) + "  ", style=T.S_META)
+        t.append(r["last"], style=T.TEXT)
         # 1 行 1 セッション（日本語は 1 字 2 列なので 60 字が折り返して 3 行になった。切る）
         ctx.console.print(t, no_wrap=True, overflow="ellipsis")
-    _dim(ctx, "/resume <id> で続ける")
+    _dim(ctx, "/resume 番号 か /resume <末尾 6 字> で続ける（/resume last はいちばん新しい物）")
 
 
 def _cmd_expand(ctx: Any, args: str) -> None:

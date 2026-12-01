@@ -134,6 +134,9 @@ IMAGE_SWAP_TAIL = 12000
 IMAGE_TOKENS = 1000
 
 
+#: 読み直しの原因に数えない数え（毎手番増える物）。
+_REREAD_NOISE = ("engine:", "tool_ms:", "tool_calls:", "think_", "reread_after", "first_", "offered:", "backend:", "fail:")
+
 class MemoryTranscript(Transcript):
     """子エージェントの記録（ファイルに残さない）。"""
     def __init__(self) -> None:           # noqa: D107 — 親の初期化（ファイルを開く）は呼ばない
@@ -1234,6 +1237,24 @@ class Agent:
                 if rd >= 20000 and ca < rd // 10:
                     self._count("reread_from_start")
                     self._count("reread_from_start_tokens", rd)
+                    # ★何の後に読み直したかを残す（2026-12-01: 11-17〜12-01 で 40 回・356 万トークン＝約 2 時間なのに、記録から原因が
+                    #   分けられなかった）。前の手番から増えた数え（要約・会話の切り替え・席の戻し・画像・子…）を最大 4 つ。
+                    prev = getattr(self, "_reread_prev", None)
+                    if prev is None:
+                        self._count("reread_after:run_start")
+                    else:
+                        grew = [k for k, v in self.counters.items()
+                                if isinstance(v, (int, float)) and v > (prev.get(k) or 0)
+                                and not k.startswith(_REREAD_NOISE) and k not in ("reread_from_start", "reread_from_start_tokens")]
+                        for k in grew[:4]:
+                            self._count(f"reread_after:{k.split(':', 1)[0]}")
+                        tools = [k.split(":", 1)[1] for k, v in self.counters.items()
+                                 if k.startswith("tool_calls:") and isinstance(v, (int, float)) and v > (prev.get(k) or 0)]
+                        for t in tools[:3]:                  # 直前の手番で使った道具（画像を返す道具の後など）
+                            self._count(f"reread_after_tool:{t}")
+                        if not grew and not tools:
+                            self._count("reread_after:nothing")
+                self._reread_prev = {k: v for k, v in self.counters.items() if isinstance(v, (int, float))}
             self.finish_reason = turn.finish or self.finish_reason
             self.think_chars += len(turn.thinking)
             self.think_tokens += estimate_tokens(turn.thinking)
@@ -1623,6 +1644,10 @@ class Agent:
             if gate:                       # スキルの門は失敗ではない＝「止めた」で返す（画面で Error と出ていた・2026-11-16）
                 self.out.notice("harness", self.rid, message="Waiting for the skill to be chosen before other tools")
                 return Result("[Harness] " + gate, ok=False, kind="denied", head=job["name"])
+            hold = self.aids.design_hold(real, real_inp)
+            if hold:                       # デザインの決まりの門（2026-11-28）も「止めた」で返す
+                self.out.notice("harness", self.rid, message="Waiting for the design rules before editing a screen file")
+                return Result("[Harness] " + hold, ok=False, kind="denied", head=job["name"])
             why = self.aids.blocked(job["name"], job["inp"], self._turn_text) or self.aids.before_call(real, real_inp, self._turn_text)
             if why:
                 self.out.notice("harness", self.rid, message=f"Held a {real} call")

@@ -66,8 +66,11 @@ class Fake:
                     for i, (name, args) in enumerate(turn.get("calls") or []):
                         chunk({"choices": [{"delta": {"tool_calls": [{"index": i, "function": {"name": name, "arguments": json.dumps(args)}}]}}]})
                     chunk({"choices": [{"delta": {}, "finish_reason": turn.get("finish") or ("tool_calls" if turn.get("calls") else "stop")}]})
-                    chunk({"choices": [], "usage": {"prompt_tokens": turn.get("prompt", 100), "completion_tokens": 10,
-                                                    "total_tokens": turn.get("prompt", 100) + 10}})
+                    last = {"choices": [], "usage": {"prompt_tokens": turn.get("prompt", 100), "completion_tokens": 10,
+                                                     "total_tokens": turn.get("prompt", 100) + 10}}
+                    if turn.get("timings"):            # llama.cpp の最後の片の timings（prompt_n・cache_n）
+                        last["timings"] = turn["timings"]
+                    chunk(last)
                     self.wfile.write(b"data: [DONE]\n\n")
                     self.wfile.flush()
                 except OSError:

@@ -298,7 +298,8 @@ def test_resume_lists_newest_first_with_last_user_line(tmp_path, monkeypatch):
     ctx = _ctx(tmp_path, cl, session="20260203_x")
     slash.dispatch(ctx, "/resume")
     out = _out(ctx)
-    lines = [ln for ln in out.splitlines() if "2026" in ln]
+    import re as _re
+    lines = [ln for ln in out.splitlines() if _re.match(r"^[ *]\s*\d+  ", ln)]   # 番号つきの行（2026-11-28 から id は末尾 6 字）
     assert len(lines) == 10
     assert "埋め 0" in lines[0]                       # 新しい順
     assert "いちばん古い" not in out                     # 11 件目以降は出ない
@@ -308,17 +309,19 @@ def test_resume_lists_newest_first_with_last_user_line(tmp_path, monkeypatch):
     rows = slash.list_sessions(str(home), limit=20)
     mid = [r for r in rows if r["id"].endswith("bbbbbb")][0]
     assert mid["last"].startswith("真ん中") and mid["last"].endswith("…")
-    assert len(mid["last"]) == slash.RESUME_SNIPPET + 1
-    cur = [ln for ln in lines if "20260203_x" in ln][0]
+    from rich.cells import cell_len
+    assert cell_len(mid["last"]) <= slash.RESUME_SNIPPET + 1      # 2026-11-28 から列の幅で切る
+    cur = [ln for ln in lines if "埋め 3" in ln][0]          # 20260203_x（2026-11-28 から一覧は末尾だけ出す）
     assert cur.lstrip().startswith("*")              # いまのセッションに印
     assert sum(1 for ln in lines if ln.lstrip().startswith("*")) == 1
 
 
-def test_resume_with_id_sets_session(tmp_path):
+def test_resume_with_unknown_id_does_not_start_an_empty_session(tmp_path):
+    """2026-11-28: 前は形だけ見て、無い id でも session にしていた（打ち間違いで新しい空の会話が始まった）。"""
     ctx = _ctx(tmp_path)
     slash.dispatch(ctx, "/resume abc123")
-    assert ctx.session == "abc123"
-    assert "abc123" in _out(ctx)
+    assert ctx.session is None
+    assert "ありません" in _out(ctx)
 
 
 def test_resume_empty(tmp_path, monkeypatch):
@@ -481,7 +484,7 @@ def test_resume_rows_do_not_wrap(tmp_path, monkeypatch):
     slash.dispatch(ctx, "/resume")
     lines = [ln for ln in _out(ctx).splitlines() if ln.strip()]
     assert len(lines) == 2                    # 1 行のセッション ＋ 案内
-    assert "20260103_000000_cccccc" in lines[0] and lines[0].rstrip().endswith("…")
+    assert "cccccc" in lines[0] and lines[0].rstrip().endswith("…")
 
 
 # --------------------------------------------------------------------------

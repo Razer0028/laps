@@ -70,7 +70,7 @@
   }
   .main{ grid-column:1; }
   .app.side-open .side{ transform:none; }
-  .rscrim{ position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:20; }
+  .rscrim{ position:fixed; inset:0; background:var(--shade-3); z-index:20; }   /* 色は app/ui/styles.css の :root（監査 M3・12-01） */
   .app.side-open .rscrim{ display:block; }
   .thread{ padding:var(--s4) var(--s3) var(--s3); }
   .composer{ padding:0 var(--s2) calc(var(--s3) + env(safe-area-inset-bottom)); }
@@ -101,9 +101,9 @@
 /* 変更の欄（2026-10-31） */
 .tb__changes{ margin-left:auto; font-size:12px; }
 .tb__changes[hidden]{ display:none; }
-.changes{ position:fixed; inset:0; z-index:50; display:flex; align-items:center; justify-content:center; background:rgba(0,0,0,.4); padding:16px; }
+.changes{ position:fixed; inset:0; z-index:50; display:flex; align-items:center; justify-content:center; background:var(--shade-3); padding:16px; }
 .changes[hidden]{ display:none; }
-.changes__card{ width:min(960px,100%); max-height:100%; display:flex; flex-direction:column; background:var(--bg-2,var(--bg)); border:1px solid var(--line,rgba(127,127,127,.3)); border-radius:8px; }
+.changes__card{ width:min(960px,100%); max-height:100%; display:flex; flex-direction:column; background:var(--bg-2,var(--bg)); border:1px solid var(--line); border-radius:8px; }
 .changes__head{ display:flex; align-items:center; justify-content:space-between; padding:var(--s2) var(--s3); }
 .changes__body{ margin:0; padding:var(--s2) var(--s3) var(--s3); overflow:auto; font:400 12px/1.5 var(--f-mono); }
 .changes__ln{ display:block; white-space:pre; color:var(--text-2); }

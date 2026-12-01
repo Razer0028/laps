@@ -1123,7 +1123,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--workspace", metavar="DIR", help="ワークスペース（既定 cwd）")
     p.add_argument("--policy", choices=slash.POLICIES, help="実行ゲート")
     p.add_argument("--ethics", choices=slash.ETHICS, help="倫理の刻み")
-    p.add_argument("--resume", metavar="ID", help="セッション id で続きから")
+    p.add_argument("--resume", metavar="ID", help="続きから: 番号・last・id の末尾 6 字・全部の id（2026-11-28）")
+    p.add_argument("-c", "--continue", dest="cont", action="store_true", help="いちばん新しいセッションの続きから")
     p.add_argument("--calm", action="store_true",
                    help="波を控えめに（刷新 8.3 回/s・振れ幅半分）。"
                         "止めるなら LAPS_WAVE=off か設定の wave=off")
@@ -1151,6 +1152,20 @@ def _write_debug(path: str | None, text: str) -> None:
         with open(path, "a", encoding="utf-8") as f:
             f.write(text if text.endswith("\n") else text + "\n")
     except OSError:
+        pass
+
+
+def _resume_hint(console: Console, ctx: "AppContext") -> None:
+    """終わる時に、続きから始める短い打ち方を出す（2026-11-28 オーナー「resume とかも ID 長すぎて入力するの面倒」）。"""
+    sid = getattr(ctx, "session", None)
+    if not sid:
+        return
+    try:
+        name = Path(sys.argv[0]).name if sys.argv and sys.argv[0] and not sys.argv[0].endswith(".py") else "laps"
+        if name in ("__main__.py", "-m", "python", "python3"):
+            name = "laps"
+        console.print(Text(f"続きから: {name} -c（いちばん新しい）／ {name} --resume {slash.short_id(sid)}", style=T.S_META))
+    except Exception:
         pass
 
 
@@ -1191,11 +1206,16 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
 
     # --json では stdout が事象の出口なので、人向けの文字は stderr へ
     console = Console(highlight=False, stderr=json_out)
+    if args.cont and not args.resume:
+        args.resume = "last"
     if args.resume:
-        from ..session import is_valid_session_id
-        if not is_valid_session_id(args.resume):
-            console.print(Text(f"--resume の id が不正です: {args.resume!r}", style=T.S_RED))
+        # ★短い指定（番号・last・末尾 6 字）を在るセッションに決める。★在るかを先に確かめる（前は形だけ見て、
+        #   打ち間違いの id で新しい空の会話が始まっていた・2026-11-28 の敵対レビュー）。
+        sid, err = slash.resolve_session(None, args.resume)
+        if not sid:
+            console.print(Text(f"--resume: {err}", style=T.S_RED))
             return 2
+        args.resume = sid
     # ★`--config` を渡す。渡さないと本文の読み幅（prose_width）だけが既定の設定ファイルを
     #   読み、`--config` の人には「設定したのに効かない」になる（render._prose_limit）。
     renderer = Renderer(console, config_path=cfg_path)
@@ -1226,6 +1246,8 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
     if use_tui:
         try:
             code = _tui.run(ctx, cfg=cfg, config_path=cfg_path, resume=args.resume or None)
+        except KeyboardInterrupt:
+            code = 130
         except Exception as e:
             console.print(Text(f"{type(e).__name__}: {e}", style=T.S_RED))
             _write_debug(args.debug, traceback.format_exc())
@@ -1236,6 +1258,7 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
                 client.quit()
             except Exception:
                 pass
+            _resume_hint(console, ctx)
         return code
     try:
         if not json_out:                              # 機械向けの --json では部品を取りに行かない
@@ -1263,6 +1286,8 @@ def main(argv: Optional[Iterable[str]] = None) -> int:
             client.quit()
         except Exception:
             pass
+        if not args.prompt:
+            _resume_hint(console, ctx)
     return code
 
 

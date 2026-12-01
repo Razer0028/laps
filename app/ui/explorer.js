@@ -233,13 +233,17 @@
     ta.setAttribute("aria-label", "コミット メッセージ");
     ta.value = S.msg || "";
     ta.addEventListener("input", () => { S.msg = ta.value; });
-    const cb = el("button", "btn btn--primary scm__commit-btn", staged.length ? "コミット" : "すべてコミット"); cb.type = "button";
-    cb.disabled = !staged.length && !changes.length;
+    // ★押せない時は理由を文言で（薄くするだけにしない・2026-12-01 監査 M8）
+    const none = !staged.length && !changes.length;
+    const cb = el("button", "btn btn--primary scm__commit-btn",
+      none ? "コミットする変更はありません" : staged.length ? "コミット" : "すべてコミット"); cb.type = "button";
+    cb.disabled = none;
     const doCommit = async () => {
       if (cb.disabled) return;
       const msg = ta.value.trim();
       if (!msg) { ta.focus(); flash("コミット メッセージを入力してください"); return; }
       cb.disabled = true;
+      cb.textContent = "コミットしています…";
       try {
         const r = await inv("scm_commit", { message: msg, all: !staged.length });
         S.msg = ""; ta.value = ""; flash(`コミットしました${r?.head ? `（${r.head}）` : ""}`);

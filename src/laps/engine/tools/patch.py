@@ -36,7 +36,9 @@ SHELL_FORM = re.compile(r"^\s*(?:cd\s+(\"[^\"]+\"|'[^']+'|\S+)\s*&&\s*)?(?:apply
 
 
 class PatchError(Exception):
-    pass
+    def __init__(self, msg: str, chunk: "Chunk | None" = None) -> None:
+        super().__init__(msg)
+        self.chunk = chunk                                   # 当たらなかった塊（近い行の手掛かりはこの塊で探す）
 
 
 @dataclass
@@ -173,7 +175,24 @@ def _seek(lines: list[str], want: list[str], start: int, eof: bool) -> int:
     return -1
 
 
-def apply_chunks(text: str, chunks: list[Chunk], path: str) -> str:
+def _seek_unique(lines: list[str], want: list[str]) -> int:
+    """ファイルの頭から探し、一致がちょうど 1 か所ならその位置（4 段の正規化のうち、最初に当たった段で数える）。"""
+    n = len(want)
+    if not want:
+        return -1
+    tries = (lambda s: s, lambda s: s.rstrip(), lambda s: s.strip(), lambda s: s.strip().translate(_PUNCT))
+    for norm in tries:
+        w = [norm(x) for x in want]
+        hits = [i for i in range(len(lines) - n + 1) if all(norm(lines[i + k]) == w[k] for k in range(n))]
+        if hits:
+            return hits[0] if len(hits) == 1 else -1
+    return -1
+
+
+def apply_chunks(text: str, chunks: list[Chunk], path: str, notes: list[str] | None = None) -> str:
+    """★2026-12-01（走行の記録で ApplyPatch の失敗 19%）: `@@ <目印>` の目印が塊の最初の文脈の行と同じ形（Codex 以外の
+    モデルがよく書く）は、目印の次の行から探して必ず外れていた → 目印の行からも探す。順番が前後した塊は、ファイルの頭から
+    探して一致がちょうど 1 か所のときだけ当て、どこに当てたかを notes に返す。"""
     lines = text.split("\n")
     trailing = bool(lines) and lines[-1] == ""
     if trailing:
@@ -185,7 +204,9 @@ def apply_chunks(text: str, chunks: list[Chunk], path: str) -> str:
         if c.anchor:
             k = _seek(lines, [c.anchor], at, False)
             if k < 0:
-                raise PatchError(f"Failed to find the context line {c.anchor!r} in {path}.")
+                k = _seek_unique(lines, [c.anchor])           # 前の塊より上にある目印（順番の前後）
+            if k < 0:
+                raise PatchError(f"Failed to find the context line {c.anchor!r} in {path}.", c)
             at = k + 1
         old, ops = list(c.old), list(c.ops)
         if not old:                                          # 足すだけ: 目印の直後か、目印が無ければ末尾
@@ -199,8 +220,15 @@ def apply_chunks(text: str, chunks: list[Chunk], path: str) -> str:
             last = max(i for i, (t, _) in enumerate(ops) if t in " -")
             ops = ops[:last] + ops[last + 1:]
             k = _seek(lines, old, at, c.eof)
+        if k < 0 and c.anchor and at > 0:                    # 目印の行そのものが最初の文脈の行
+            k = _seek(lines, old, at - 1, c.eof)
+        if k < 0 and len("".join(x.strip() for x in old)) >= 6:   # 中身の薄い塊（空行・括弧だけ）は頭から探さない
+            k = _seek_unique(lines, old)
+            if k >= 0 and notes is not None:
+                notes.append(f"In {path} one block did not match after the block or @@ line before it, so it was applied at "
+                             f"line {k + 1}, the only place in the file where it matches. Check that this is the right place.")
         if k < 0:
-            raise PatchError(f"Failed to find these lines in {path}:\n" + "\n".join(c.old[:12]))
+            raise PatchError(f"Failed to find these lines in {path}:\n" + "\n".join(c.old[:12]), c)
         out: list[str] = []
         j = k
         for tag, line in ops:                                # 文脈の行は元の行（行末の空白・字形）を残す
@@ -226,6 +254,7 @@ def apply_patch(text: str, ctx: Ctx, base: str = "") -> Result:
         return fail(f"Patch not applied: {e}", head="ApplyPatch")
     plans: list[tuple[str, str, bytes | None, str]] = []    # (種類, パス, 書く中身, 動かす先)
     counts: dict[str, tuple[int, int]] = {}                  # パス → (+行, −行)
+    moved: list[str] = []                                    # 前後の塊に頼らずファイルの頭から探して当てた所（結果に添える）
     root = base or ctx.workspace
 
     def where(p: str) -> str:
@@ -263,10 +292,10 @@ def apply_patch(text: str, ctx: Ctx, base: str = "") -> Result:
             crlf = "\r\n" in body and "\n" not in body.replace("\r\n", "")
             work = body.replace("\r\n", "\n") if crlf else body
             try:
-                changed = apply_chunks(work, h.chunks, h.path)
+                changed = apply_chunks(work, h.chunks, h.path, moved)
             except PatchError as e:
                 hint = ""
-                missing = next((c for c in h.chunks if c.old), None)
+                missing = e.chunk if e.chunk is not None and e.chunk.old else next((c for c in h.chunks if c.old), None)
                 if missing is not None and "Failed to find these lines" in str(e):
                     hint = files._hint(work, "\n".join(missing.old)) + files.CODE_LOOKUP
                 return fail(f"Patch not applied (nothing was changed): {e}{hint}", head="ApplyPatch")
@@ -307,7 +336,8 @@ def apply_patch(text: str, ctx: Ctx, base: str = "") -> Result:
     plus = sum(a for a, _ in counts.values())
     minus = sum(b for _, b in counts.values())
     head = ", ".join(names[:3]) + (f" … +{len(names) - 3}" if len(names) > 3 else "")
-    return Result("Success. Updated the following files:\n" + "\n".join(done), head=head or "ApplyPatch",
+    return Result("Success. Updated the following files:\n" + "\n".join(done) + "".join("\nNote: " + m for m in moved),
+                  head=head or "ApplyPatch",
                   tail=f"{len(done)} files +{plus} -{minus}")
 
 

@@ -156,8 +156,15 @@ def _salt() -> bytes:
     global _SALT_CACHE
     if _SALT_CACHE is not None:
         return _SALT_CACHE
-    from . import paths            # 置き場の規則（新しい ~/.laps・旧い ~/.blackwall が在ればそちら）を通す
-    home = str(paths.home_dir())
+    try:
+        from . import paths        # 置き場の規則（新しい ~/.laps・旧い ~/.blackwall が在ればそちら）を通す
+        home = str(paths.home_dir())
+    except ImportError:
+        # ★2026-12-01: 記録の受け手（別のサービス）はこのファイルをパッケージの外で単独に読み込む。相対の import が
+        #   伏せるたびに転び、169 件中 142 件が gate=error（二重目の濾し器が効いていなかった）。単独では塩を置かず、
+        #   プロセスの中の乱数にする（上の注記の「書けない環境」と同じ安全側）。
+        _SALT_CACHE = secrets.token_bytes(16)
+        return _SALT_CACHE
     p = Path(home) / "redact.salt"
     try:
         if p.exists():

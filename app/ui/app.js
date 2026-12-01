@@ -682,7 +682,7 @@ const attThumbCache = new Map();
 function attThumbData(path, ws) {
   const key = `${ws || ""}\u0000${path}`;
   if (attThumbCache.has(key)) return attThumbCache.get(key);
-  const p = attFull(path, ws).then((u) => shrinkPic(u));
+  const p = attFull(path, ws).then((u) => shrinkShot(u, 192));          // ★元の画像をメモリキャッシュに残さない（2026-11-28）
   p.catch(() => attThumbCache.delete(key));
   if (attThumbCache.size > 300) attThumbCache.delete(attThumbCache.keys().next().value);
   attThumbCache.set(key, p);
@@ -706,7 +706,7 @@ function attachThumbs(host, files, ws, cls = "bubble__file") {
     const it = { path: f.path || f.name, caption: f.name, ok: false };
     pics.push(it);
     const show = (url) => { it.ok = true; im.src = url; };
-    (f.url ? shrinkPic(f.url) : attThumbData(f.path, ws)).then(show).catch(() => { pics.splice(pics.indexOf(it), 1); b.replaceWith(chip(f)); });
+    (f.url ? shrinkShot(f.url, 192) : attThumbData(f.path, ws)).then(show).catch(() => { pics.splice(pics.indexOf(it), 1); b.replaceWith(chip(f)); });
     b.addEventListener("click", async (ev) => {
       ev.stopPropagation();
       if (!it.ok) return;
@@ -1240,10 +1240,7 @@ function mdImage(alt, src) {
   });
   fig.appendChild(img);
   if (alt) { const c = document.createElement("span"); c.className = "md-img__cap"; c.textContent = alt; fig.appendChild(c); }
-  const hit = shotCache.get(src);
-  const c = state.cur;                     // 描いている会話（答えは開いている会話に描く）
-  if (hit) img.src = hit;
-  else fetchShot(src, c).then((url) => { if (shotKeep(src, c)) shotCache.set(src, url); img.src = url; }).catch(fallback);
+  loadShot(img, src, fallback);            // 上限つきの入れ物・画面に近づいた時に読む（2026-11-28 メモリ）
   return fig;
 }
 
@@ -1374,9 +1371,10 @@ function closeLightbox() {
   lbox.el.querySelector(".lbox__img").removeAttribute("src");
   if (lbox.from && lbox.from.isConnected) lbox.from.focus();
 }
-function saveLightbox() {
+async function saveLightbox() {
   const it = lbox.list[lbox.i];
-  const url = it && (it.url || shotCache.get(it.path));
+  let url = it && (it.url || shotCache.get(it.path));
+  if (!url && it?.path && TAURI) url = await fetchShot(it.path, state.cur).catch(() => "");   // 入れ物は最近の 8 枚だけ
   if (!url) return;
   const a = document.createElement("a");
   a.href = url;
@@ -1876,8 +1874,11 @@ function beginLive(opts = {}) {
     t.fixedSecs = typeof q.secs === "number" ? q.secs : null;
     t.thinkSecs = typeof q.thinkSecs === "number" ? q.thinkSecs : null;
     t.say = "";
-    t.kids = Number(q.kids) || 0;
     t.kidLines = Array.isArray(q.kidLines) ? q.kidLines.map(String) : [];
+    t.kidEnd = String(q.kidEnd || "");
+    t.kidDropped = Number(q.kidDropped) || 0;
+    kidNorm(t);
+    t.kids = Math.max(t.kidLines.length + t.kidDropped, (Number(q.kids) || 0) - (q.kidEnd ? 0 : 1), 0);
   };
   const flushQ = () => {
     while (turnQ && turnQ.length && !(turnQ[0].n > 0)) {
@@ -1930,7 +1931,11 @@ function beginLive(opts = {}) {
       const o = { n: t.kind === "turn" ? t.entries.length : 0, think: t.thought || "", secs: railSecs(t) };
       if (t.thinkSecs != null) o.thinkSecs = t.thinkSecs;
       if (t.kind !== "turn") o.kind = t.kind;
-      if (t.kidLines.length) { o.kids = t.kids; o.kidLines = t.kidLines; }
+      if (t.kidLines.length || t.kidEnd) {
+        o.kids = t.kids; o.kidLines = t.kidLines;
+        if (t.kidEnd) o.kidEnd = t.kidEnd;
+        if (t.kidDropped) o.kidDropped = t.kidDropped;
+      }
       return o;
     });
   const api = {
@@ -1941,6 +1946,8 @@ function beginLive(opts = {}) {
       // 道具の名前をそのまま出す。「Working」のような曖昧な語にしない
       //   （何をしているのか分かるほうが、格好より役に立つ）。
       if (live) setPhase(isFinished(p) ? "Thinking" : `${p?.name || "Tool"}`);
+      // サブエージェントが終わったら、状態行の「サブエージェント: N tools」を下ろす（親の続きの間に残さない）。
+      if (isFinished(p) && String(p?.name || "") === "Task" && liveNote.startsWith("サブエージェント:")) { liveNote = ""; paintStatus(); }
       const key = String(p?.id ?? p?.call_id ?? p?.name ?? records.length);
       let slot = pending.get(key);
       if (!slot) {
@@ -2160,9 +2167,13 @@ function beginLive(opts = {}) {
       const t = slot?.turn;
       if (!t) return;
       const w = clip(String(what || ""), 160);
-      if (mark === "▶") { t.kids = (t.kids || 0) + 1; t.note = w; t.kidLines.push(w); }
-      else if (mark === "✗") t.kidLines.push("✗ " + w);
-      if (t.kidLines.length > 60) t.kidLines.shift();
+      // ★2026-11-29 レビュー: 本体の「終わり（7 ターン・23K トークン・84 秒）」を道具 1 回と数え、「N tools」が 1 多かった。
+      const end = /^終わり（(.+)）$/.exec(w);
+      if (end) t.kidEnd = end[1];
+      else if (mark === "▶") { t.kids = (t.kids || 0) + 1; t.note = w; t.kidLines.push(w); }
+      else if (mark === "✗") kidFail(t, w);
+      while (t.kidLines.length > KID_LINES_MAX) { t.kidLines.shift(); t.kidDropped = (t.kidDropped || 0) + 1; }
+      if (!halted) { liveNote = `サブエージェント: ${t.kids} ${t.kids === 1 ? "tool" : "tools"}`; noteLevel = "plain"; paintStatus(); }
       paintRailTurn(t);
     },
     stat(st) {
@@ -2683,15 +2694,16 @@ function railTurnNode() {
     '<div class="turn__pan" hidden>' +
       '<div class="turn__th" hidden><div class="turn__thl num"></div><div class="turn__tht"></div></div>' +
       '<div class="turn__says" hidden></div>' +
+      '<div class="turn__kids" hidden></div>' +
       '<div class="turn__tools"></div>' +
     '</div>';
   const q = (c) => root.querySelector(c);
   const t = {
     root, btn: q(".tr"), n: q(".turn__n"), s: q(".tr__s"), vEl: q(".tr__v"), wEl: q(".tr__w"), r: q(".tr__r"), tm: q(".tr__t"), c: q(".tr__c"),
     cmd: q(".turn__cmd"), cv: q(".turn__cv"), cw: q(".turn__cw"), err: q(".turn__err"), pan: q(".turn__pan"),
-    th: q(".turn__th"), thl: q(".turn__thl"), tht: q(".turn__tht"), saysEl: q(".turn__says"), toolsEl: q(".turn__tools"),
+    th: q(".turn__th"), thl: q(".turn__thl"), tht: q(".turn__tht"), saysEl: q(".turn__says"), kidsEl: q(".turn__kids"), toolsEl: q(".turn__tools"),
     kind: "turn", say: "", says: [], thought: "", entries: [], nodes: [], t0: Date.now(), t1: null, fixedSecs: null, thinkSecs: null,
-    open: false, step: "", reading: "", errText: "", note: "", kids: 0, kidLines: [], restored: false,
+    open: false, step: "", reading: "", errText: "", note: "", kids: 0, kidLines: [], kidEnd: "", kidDropped: 0, restored: false,
   };
   t.btn.addEventListener("click", () => railToggle(t));
   return t;
@@ -2743,11 +2755,11 @@ function paintRailTurn(t) {
   } else if (liveNow && !asking && !running.some((e) => e.stopped)) {
     // 走っている間は 2 行目に全文を出すので、行の右は数だけ。
     const kid = running.some((e) => String(e.name || "") === "Task") && t.kids;
-    res = kid ? { text: `${t.kids} tools` } : (list.length > 1 ? { text: `${list.filter((e) => e.done).length}/${list.length}` } : { text: "" });
+    res = kid ? { text: kidRes(t) } : (list.length > 1 ? { text: `${list.filter((e) => e.done).length}/${list.length}` } : { text: "" });
   } else if (list.length === 1) {
     const e = list[0];
     v = railVerb(e); w = railTarget(e); res = railResult(e); delta = res.bad ? null : railDelta(e);
-    if (t.kids && !res.bad) res = { text: `${t.kids} ${t.kids === 1 ? "tool" : "tools"}` };   // サブエージェントが使った道具の数
+    if (t.kids && !res.bad) res = { text: kidRes(t) };   // サブエージェントが使った道具の数・失敗・かかった時間
     const sm = e.summary && typeof e.summary === "object" ? e.summary : null;
     if (sm && typeof sm.shot === "string") shot = sm.shot;
   } else if (list.length > 1) {
@@ -2785,7 +2797,7 @@ function paintRailTurn(t) {
   if (shot && typeof loadShot === "function" && TAURI) {
     let im = t.r.querySelector(".tr__shot");
     if (!im) { im = document.createElement("img"); im.className = "tr__shot"; im.alt = ""; t.r.prepend(im); }
-    if (im.dataset.path !== shot) { im.dataset.path = shot; loadShot(im, shot); }
+    if (im.dataset.path !== shot) { im.dataset.path = shot; loadShotThumb(im, shot); }
   }
   // 終わった行で 0 秒は出さない（時刻の分からない記録で全部の行が 0s になる）。
   const secsNow = railSecs(t);
@@ -2813,10 +2825,78 @@ function paintRailTurn(t) {
     t.thl.textContent = "Thought" + (t.thinkSecs ? ` ${railSpan(t.thinkSecs)}` : "");
     if (t.tht.textContent !== t.thought) t.tht.textContent = t.thought;
   }
-  // 同じ手番の残りの文と、サブエージェントが使った道具の一覧。
-  const extra = [...t.says, ...t.kidLines];
-  t.saysEl.hidden = !extra.length;
-  if (extra.length && t.open) t.saysEl.textContent = extra.join("\n");
+  // 同じ手番の残りの文。
+  t.saysEl.hidden = !t.says.length;
+  if (t.says.length && t.open) t.saysEl.textContent = t.says.join("\n");
+  // サブエージェントが使った道具（★2026-11-29 レビュー: 見出しが無く親の文と混ざって見えた・形が親の行と違った）。
+  const showKids = !!(t.kidLines.length || t.kidEnd);
+  t.kidsEl.hidden = !showKids;
+  if (showKids && t.open) paintKids(t, es);
+}
+
+/* ── サブエージェントの道具の一覧（2026-11-29 オーナー「サブエージェントが使用されたときの UI/UX をレビューして」→「進めて」）──
+ * 本体は道具を「Read C:/…/x.py」（呼んだ）・「✓ Read」・「✗ Read」（結果）・「終わり（7 ターン・23K トークン・84 秒）」で流す。
+ * 画面の持ち方: kidLines＝呼んだ道具を 1 行ずつ（失敗した物は頭に「✗ 」）・kidEnd＝終わりの括弧の中・kidDropped＝古い順に捨てた数。 */
+const KID_LINES_MAX = 60;
+function kidFail(t, w) {
+  const name = (/^(\S+)/.exec(w) || [, ""])[1];
+  for (let i = t.kidLines.length - 1; i >= 0; i--) {
+    const l = t.kidLines[i];
+    if (!l.startsWith("✗ ") && (l === name || l.startsWith(name + " "))) { t.kidLines[i] = "✗ " + l; return; }
+  }
+  t.kidLines.push("✗ " + w);
+}
+/* 古い記録の形を寄せる: 別の行の「✗ Read」は直前の Read の行の印に、「終わり（…）」は kidEnd に。 */
+function kidNorm(t) {
+  const src = t.kidLines; t.kidLines = [];
+  for (const l of src) {
+    const end = /^終わり（(.+)）$/.exec(l);
+    if (end) { t.kidEnd = t.kidEnd || end[1]; continue; }
+    const f = /^✗ (\S+)$/.exec(l);
+    if (f) { kidFail(t, f[1]); continue; }
+    t.kidLines.push(l);
+  }
+}
+function kidRes(t) {
+  const fails = t.kidLines.filter((l) => l.startsWith("✗ ")).length;
+  const secs = /(\d+) 秒/.exec(t.kidEnd || "");
+  return `${t.kids} ${t.kids === 1 ? "tool" : "tools"}` + (fails ? ` · ${fails} failed` : "") + (secs ? ` · ${railSpan(Number(secs[1]))}` : "");
+}
+function paintKids(t, es) {
+  const task = es.find((e) => String(e.name || "") === "Task");
+  const kind = String(task?.args?.subagent_type || "explore");
+  const box = t.kidsEl;
+  box.replaceChildren();
+  const head = document.createElement("div");
+  head.className = "turn__kh";
+  const ht = document.createElement("span"); ht.textContent = `サブエージェント · ${kind}`;
+  head.appendChild(ht);
+  if (t.kidEnd) { const hm = document.createElement("span"); hm.className = "turn__km num"; hm.textContent = t.kidEnd; head.appendChild(hm); }
+  box.appendChild(head);
+  const list = document.createElement("ul");
+  list.className = "turn__kl";
+  if (t.kidDropped) {
+    const li = document.createElement("li"); li.className = "turn__kr is-dim";
+    li.textContent = `ほか ${t.kidDropped} 件（古い順に省略）`;
+    list.appendChild(li);
+  }
+  for (const raw of t.kidLines) {
+    const bad = raw.startsWith("✗ ");
+    const line = bad ? raw.slice(2) : raw;
+    const m = /^(\S+)(?:\s+([\s\S]*))?$/.exec(line) || [, line, ""];
+    const verb = m[1], what = String(m[2] || "");
+    // パスだけの対象はファイル名にする（親の行と同じ）。全文は title に。
+    const isPath = /^[^\s]+[\\/][^\s]+$/.test(what);
+    const li = document.createElement("li");
+    li.className = "turn__kr" + (bad ? " is-bad" : "");
+    const mk = document.createElement("span"); mk.className = "turn__kx"; mk.textContent = bad ? "✗" : ""; mk.setAttribute("aria-hidden", "true");
+    const v = document.createElement("span"); v.className = "turn__kv"; v.textContent = verb;
+    const w = document.createElement("span"); w.className = "turn__kw"; w.textContent = isPath ? what.split(/[\\/]/).pop() : what; w.title = what;
+    li.append(mk, v, w);
+    if (bad) { const sr = document.createElement("span"); sr.className = "sr-only"; sr.textContent = "（失敗）"; li.appendChild(sr); }
+    list.appendChild(li);
+  }
+  box.appendChild(list);
 }
 
 /* ── 予定表（TodoWrite）・2026-10-21 ─────────────────────────────────────
@@ -2995,17 +3075,91 @@ function fetchShot(path, c) {
 /* 控えてよいか（会話の写真は uuid の名前で上書きされない・作業フォルダの画像は同じ名前で書き直されうる） */
 function shotKeep(path, c) { return !c?.remote || SHOTS_DIR.test(path); }
 
+/* ★メモリ（2026-11-28 オーナー「LAPS アプリが Out of memory とかでエラー画面になることが多い」）。
+ *   画面操作・ブラウザ操作の写真（1600x900 前後・数 MB の data URL）を、行の小さな見本にも元の大きさのまま入れ、入れ物に 200 枚
+ *   抱えていた。写真の行が 160 ある会話を開くだけで描く側のメモリが 938 → 2,501 MB（scripts/ui_audit/scenes_mem_shots.py で再現）。
+ *   ・行の小さな見本は縮めた絵（長い辺 480px の JPEG）。元の大きさは押して大きく見る時だけ・覚えるのは最近の 8 枚
+ *   ・縮めるのは 1 枚ずつ順に（数百枚を同時に開くと一時的に膨らむ）
+ *   ・画面に近づいた時に読む（IntersectionObserver）。 */
+const SHOT_FULL_MAX = 8;
+const shotThumbCache = new Map();
+const SHOT_THUMB_MAX = 600, SHOT_THUMB_SIDE = 480;
+/* ★取ってくる所から縮める所までを 2 本ずつの順番待ちにする。取ってくるのだけ同時だと、元の写真（各 数 MB）が一斉に届いて
+ *   縮める順番を待つ間ずっと抱えられ、全部のステップを開いた時に 2 GB になった（2026-11-28 に測った）。 */
+const shotQueue = { running: 0, wait: [] };
+function shotTask(f) {
+  return new Promise((ok, ng) => {
+    const go = () => {
+      shotQueue.running++;
+      Promise.resolve().then(f).then(ok, ng).finally(() => {
+        shotQueue.running--;
+        const next = shotQueue.wait.shift();
+        if (next) next();
+      });
+    };
+    if (shotQueue.running < 2) go(); else shotQueue.wait.push(go);
+  });
+}
+function cachePut(m, k, v, max) { m.delete(k); m.set(k, v); while (m.size > max) m.delete(m.keys().next().value); }
+const shotIO = typeof IntersectionObserver === "function"
+  ? new IntersectionObserver((es) => {
+    for (const en of es) {
+      if (!en.isIntersecting) continue;
+      shotIO.unobserve(en.target);
+      const f = en.target.__shotLoad; en.target.__shotLoad = null;
+      if (typeof f === "function") f();
+    }
+  }, { rootMargin: "1200px 0px" })
+  : null;
+function whenNear(img, f) { if (!shotIO) { f(); return; } img.__shotLoad = f; shotIO.observe(img); }
+
+/* 元の大きさで読む（答えの中・答えの下に並べる画像・窓いっぱい・押して大きくした見本） */
 function loadShot(img, path, onFail) {
   if (!TAURI || !path) return;
-  const c = shotConvo(img);
   const hit = shotCache.get(path);
   if (hit) { img.src = hit; return; }
-  fetchShot(path, c).then((url) => {
-    if (!shotKeep(path, c)) { if (img.dataset.path === path) img.src = url; return; }
-    if (shotCache.size > 200) shotCache.delete(shotCache.keys().next().value);
-    shotCache.set(path, url);
-    if (img.dataset.path === path) img.src = url;
-  }).catch(() => { img.hidden = true; if (typeof onFail === "function") onFail(); });
+  whenNear(img, () => {
+    const c = shotConvo(img);
+    fetchShot(path, c).then((url) => {
+      if (shotKeep(path, c)) cachePut(shotCache, path, url, SHOT_FULL_MAX);
+      if (img.dataset.path === path) img.src = url;
+    }).catch(() => { img.hidden = true; if (typeof onFail === "function") onFail(); });
+  });
+}
+/* 写真を縮める。★new Image() に data URL を読ませると、ブラウザが URL ごとに覚え（メモリキャッシュ）、縮めた後も元の写真
+ *   （各 数 MB）が残る。createImageBitmap で展開し、描いたらすぐ close() で手放す。使えなければ従来の shrinkPic。 */
+async function shrinkShot(url, side) {
+  if (typeof createImageBitmap !== "function" || typeof url !== "string" || !url.startsWith("data:")) return shrinkPic(url, side);
+  try {
+    const comma = url.indexOf(",");
+    const mime = url.slice(5, comma).split(";")[0] || "image/png";
+    const bin = atob(url.slice(comma + 1));
+    const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    const bmp = await createImageBitmap(new Blob([u8], { type: mime }));
+    try {
+      const k = Math.min(1, side / Math.max(bmp.width, bmp.height));
+      const cv = document.createElement("canvas");
+      cv.width = Math.max(1, Math.round(bmp.width * k)); cv.height = Math.max(1, Math.round(bmp.height * k));
+      cv.getContext("2d").drawImage(bmp, 0, 0, cv.width, cv.height);
+      const out = cv.toDataURL("image/jpeg", 0.85);
+      cv.width = cv.height = 1;                                     // 描いた板もすぐ小さくして手放す
+      return out;
+    } finally { bmp.close(); }
+  } catch { return shrinkPic(url, side); }
+}
+/* 行の小さな見本（縮めた絵だけを覚える） */
+function loadShotThumb(img, path) {
+  if (!TAURI || !path) return;
+  const hit = shotThumbCache.get(path);
+  if (hit) { img.src = hit; return; }
+  whenNear(img, () => {
+    const c = shotConvo(img);
+    shotTask(() => fetchShot(path, c).then((url) => shrinkShot(url, SHOT_THUMB_SIDE))).then((t) => {
+      if (shotKeep(path, c)) cachePut(shotThumbCache, path, t, SHOT_THUMB_MAX);
+      if (img.dataset.path === path && !img.classList.contains("is-big")) img.src = t;
+    }).catch(() => { img.hidden = true; });
+  });
 }
 
 function toolNode() {
@@ -3067,10 +3221,16 @@ function paintTool(node, e) {
   if (shot && !th && typeof loadShot === "function" && TAURI) {
     th = document.createElement("img");
     th.className = "tool__shot"; th.alt = ""; th.title = "Show larger";
-    th.addEventListener("click", (ev) => { ev.preventDefault(); ev.stopPropagation(); th.classList.toggle("is-big"); });
+    th.addEventListener("click", (ev) => {
+      ev.preventDefault(); ev.stopPropagation();
+      const big = th.classList.toggle("is-big");
+      const p = th.dataset.path;
+      if (big) loadShot(th, p);                                    // 大きく見る時だけ元の大きさを読む
+      else { const t = shotThumbCache.get(p); if (t) th.src = t; else loadShotThumb(th, p); }
+    });
     node.querySelector(".tool__head")?.appendChild(th);
   }
-  if (th && th.dataset.path !== shot) { th.dataset.path = shot; th.hidden = !shot; if (shot) loadShot(th, shot); }
+  if (th && th.dataset.path !== shot) { th.dataset.path = shot; th.hidden = !shot; if (shot) loadShotThumb(th, shot); }
 
   const st = node.querySelector(".tool__state");
   // ★所要秒を1行に出す。無いと「86秒かかった」の内訳が分からず、
@@ -4320,7 +4480,6 @@ async function ask(q, useTools = false, live = null, toolset = null, run = null)
   // ★子（Explore・Task）の道具の中継（本体の tools/task.py が「子: ▶ Read」「子: ✓ Read」と 1 回ずつ流す・2026-10-18）。
   //   1 行ずつ末尾の注記に積むと、子 1 回で種類ごとの行が並んで答えが読みにくい。走行中は状態行に出し（live.note）、
   //   末尾には子の分を 1 行にまとめる（失敗だけは今までどおり 1 行ずつ・赤の左線）。
-  const kids = { calls: 0, fails: 0, by: {} };
   let resolveDone, rejectDone;
   const done = new Promise((res, rej) => { resolveDone = res; rejectDone = rej; });
   // ★購読は必ず解除する。以前 chat-done / chat-error を解除しておらず、
@@ -4365,24 +4524,13 @@ async function ask(q, useTools = false, live = null, toolset = null, run = null)
       // サブエージェントの動きは、任せている行に出す（新しい中核は「子: Read パス」と「子: ✓ Read」で流す・対象も分かる）。
       // ★頭の「子: 」は本体との取り決め（古い本体と保存済みの記録にも残る）。画面には「サブエージェント: 」と出す。
       const kidLine = /^(?:子|サブエージェント): (?:([▶✓✗]) )?(.+)$/.exec(m);
-      const kidShown = kidLine ? "サブエージェント: " + (kidLine[1] ? kidLine[1] + " " : "") + kidLine[2] : m;
-      if (kidLine) live?.kid?.(kidLine[1] || "▶", kidLine[2]);
+      if (kidLine) { live?.kid?.(kidLine[1] || "▶", kidLine[2]); return; }
       // ★走行中だけの知らせ（経過: 背景の仕事・文脈の整理・見直し・促しなど・wire.rs AFTER_KINDS に無い kind・2026-10-28）は状態行にだけ出す。
       //   答えの下に溜めると、長い走行が終わった後に十数行並んだ（オーナーの画面）。モデルは受け取って対応済み。
       //   答えの下に残るのは止められた・打ち切った事と、本体が final を付けた走行の終わりの状態だけ。
-      if (ev.payload?.live) { if (m) live?.note(kidShown, lv); return; }
-      // ★子の行は 1 行ずつ答えの下に残さない（2026-11-19 オーナー「タスク完了時にこのログがめっちゃ出てきます」）。
-      //   新しい中核は呼び出しを印なし（「子: Bash cd …」）で流すので、旧い正規表現（▶ 必須）に当たらず、
-      //   全部が注記に積まれていた。印なし＝呼び出しとして数え、失敗も数だけにして末尾の 1 行にまとめる。
-      if (kidLine) {
-        const mark = kidLine[1] || "▶";
-        const name = (/^(\S+)/.exec(kidLine[2]) || [, "?"])[1];
-        if (kidLine[2].startsWith("終わり")) { /* 子の終わりの知らせ（engine/loop.py）。数えない */ }
-        else if (mark === "▶") { kids.calls++; kids.by[name] = (kids.by[name] || 0) + 1; }
-        else if (mark === "✗") kids.fails++;
-        live?.note(kidShown, lv);
-        return;
-      }
+      if (ev.payload?.live) { if (m) live?.note(m, lv); return; }
+      // ★サブエージェントの行は答えの下に残さない（2026-11-19 オーナー「タスク完了時にこのログがめっちゃ出てきます」）。
+      //   上で live.kid に渡して return 済み。数・失敗・時間は任せている行の右に出る（2026-11-29 答えの下の「Subagent: N tool calls」は外した）。
       if (m && !notices.some((x) => x.text === m)) notices.push({ text: m, level: lv });
       // ★溜めるだけでなく、いま出す。待っている人が見たいのはこれ。
       live?.note(m, lv);
@@ -4419,11 +4567,6 @@ async function ask(q, useTools = false, live = null, toolset = null, run = null)
     const stats = await done;
     if (convo && stats && stats.session) {
       convo.session = stats.session; if (!remote) convo.sessionWs = ws0; saveConvos();
-    }
-    if (kids.calls) {
-      const top = Object.entries(kids.by).sort((a, b) => b[1] - a[1]).slice(0, 5).map(([k, v]) => `${k} ${v}`).join(", ");
-      notices.push({ text: `Subagent: ${kids.calls} tool call${kids.calls === 1 ? "" : "s"} (${top})`
-        + (kids.fails ? `, ${kids.fails} failed` : ""), level: "plain" });
     }
     return { text: out, think, stats, notice: notices };
   } finally { uns.forEach((u) => u()); }
@@ -8687,7 +8830,10 @@ function acctAgo(ts) {
 function acctRow(name, sub, label, onClick) {
   const li = memEl("li", "acct-row");
   const main = memEl("div", "acct-row__main");
-  main.append(memEl("span", "acct-row__name", name), memEl("span", "acct-row__sub", sub));
+  // ★説明は「・」でつながず、項目ごとの span を間隔で並べる（2026-12-01 監査 M4・hallmark Floor 10）。文字列ならそのまま。
+  const subEl = memEl("span", "acct-row__sub", Array.isArray(sub) ? null : sub);
+  if (Array.isArray(sub)) sub.filter(Boolean).forEach((s) => subEl.appendChild(memEl("span", "acct-row__fact", s)));
+  main.append(memEl("span", "acct-row__name", name), subEl);
   li.appendChild(main);
   if (label) {
     const b = memEl("button", "btn", label);
@@ -8720,13 +8866,13 @@ async function refreshAccount() {
   const [sess, mach] = [await authCall({ op: "sessions" }).catch(() => null), await authCall({ op: "machines" }).catch(() => null)];
   if (!sess?.ok) { ss.appendChild(memEl("li", "rem-list__empty", sess?.message || "中継サーバーに接続できません")); return; }
   sess.items.forEach((r) => {
-    const sub = [r.kind, r.scope === "machine" ? "接続だけ" : "", r.online ? "接続中" : "", `最後の利用 ${acctAgo(r.last_used)}`].filter(Boolean).join(" ・ ");
+    const sub = [r.kind, r.scope === "machine" ? "接続だけ" : "", r.online ? "接続中" : "", `最後の利用 ${acctAgo(r.last_used)}`];
     ss.appendChild(acctRow((r.name || "名前のないデバイス") + (r.current ? "（このデバイス）" : ""), sub,
       r.current ? null : "サインアウトさせる",
       async () => { await acctDo({ op: "revoke", id: r.id }, "サインアウトさせました"); refreshAccount(); }));
   });
   (mach?.items || []).forEach((m) => {
-    const sub = [m.kind, m.version, m.online ? "接続中" : `最後の接続 ${acctAgo(m.last_seen)}`, m.mine ? "" : "持ち主なし"].filter(Boolean).join(" ・ ");
+    const sub = [m.kind, m.version, m.online ? "接続中" : `最後の接続 ${acctAgo(m.last_seen)}`, m.mine ? "" : "持ち主なし"];
     // ★いま使っている機械は外さない（外すと自分の認証情報も消える。やめるならサインアウト）
     const canForget = m.id !== state.peers?.me && (m.mine || !m.online);
     ms.appendChild(acctRow(m.name || m.id, sub, canForget ? "一覧から外す" : null,

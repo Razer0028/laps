@@ -57,6 +57,57 @@ def git_look_only(command: str) -> bool:
     return True
 
 
+#: 同梱の design スキルの本文にだけある目印（src/laps/oc/skills/design/SKILL.md の見出し）。
+DESIGN_MARK = "LAPS-DESIGN-RULES-v1"
+_DESIGN_TOOLS = ("Write", "Edit", "MultiEdit", "ApplyPatch")
+# 画面のファイル（2026-11-28 オーナー「ウェブとかだけじゃなくてすべてのデザイン面で」「Godot とか Unity, Unreal のデザインとかも」）:
+#   ウェブ・Textual の .tcss・Qt の .qml/.ui・WPF/Avalonia の .xaml/.axaml・Apple の .storyboard/.xib・Godot の .tscn・
+#   Unity UI Toolkit の .uxml/.uss。Android の画面は res/layout の .xml、Godot のテーマは名前に theme を含む .tres。
+#   ★Unreal の UMG はバイナリ（.uasset）で読めない＝依頼の文で拾う（_design_note）。
+_UI_EXT = re.compile(r"\.(html?|css|scss|sass|less|jsx|tsx|vue|svelte|astro|tcss|qml|ui|xaml|axaml|storyboard|xib|tscn|uxml|uss)$", re.I)
+_UI_PATH = re.compile(r"(^|[\\/])res[\\/]layout[^\\/]*[\\/][^\\/]+\.xml$|theme[^\\/]*\.tres$", re.I)
+#: 画面の設計の依頼か（依頼の文で見る・ファイルの種類で分からない物＝Python の TUI・Compose・Unreal など）
+_DESIGN_ASK = re.compile(r"デザイン|画面|見た目|レイアウト|UI|UX|ユーザーインターフェース|HUD|メニュー画面|スタイル|テーマ|"
+                         r"\b(design|redesign|layout|frontend|front-end|screen|styling|look and feel|hud|menu screen|mockup)\b", re.I)
+#: 手本を調べたと見なす道具
+_RESEARCH_TOOLS = ("WebSearch", "WebFetch", "Browser")
+
+
+def _design_rules() -> str:
+    """同梱の design スキルの本文（前付けを除く）。読めなければ空。"""
+    try:
+        from ..oc import skilltool
+        body = (skilltool.BUNDLED_DIR / "design" / "SKILL.md").read_text(encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        return ""
+    m = re.match(r"^---\s*\n.*?\n---\s*\n", body, re.S)
+    return (body[m.end():] if m else body).strip()
+
+
+def _ui_target(real: str, inp: dict) -> bool:
+    """画面のファイルを書く呼び出しか。ApplyPatch はパッチの中のファイル名で見る。"""
+    if real == "ApplyPatch":
+        text = str(inp.get("patch") or inp.get("input") or inp.get("diff") or "")
+        names = re.findall(r"^(?:\*\*\* (?:Add|Update) File: |\+\+\+ (?:b/)?)(\S+)", text, re.M)
+        return any(_UI_EXT.search(n) or _UI_PATH.search(n) for n in names)
+    path = str(inp.get("file_path") or inp.get("path") or inp.get("filePath") or "")
+    return bool(_UI_EXT.search(path) or _UI_PATH.search(path))
+
+
+def _big_change(real: str, inp: dict) -> bool:
+    """新しい画面か、大きく作り直す変更か（既にある画面の小さな直しでは手本を調べさせない）。"""
+    if real == "Write":
+        return True
+    if real == "ApplyPatch":
+        text = str(inp.get("patch") or inp.get("input") or inp.get("diff") or "")
+        return "*** Add File:" in text or text.count("\n+") > 30
+    new = str(inp.get("new_string") or "")
+    edits = inp.get("edits")
+    if isinstance(edits, list):
+        new += "".join(str((e or {}).get("new_string") or "") for e in edits if isinstance(e, dict))
+    return len(new) > 600
+
+
 def _on(name: str, default: str = "1") -> bool:
     return (os.environ.get(name) or default).strip().lower() not in ("0", "off", "false", "no")
 
@@ -104,6 +155,11 @@ class Aids:
         #   "" = 無し／"search" = まず探す（skills.sh が先）／"pick" = 探した・読むか none を言う。
         self.skill_gate = ""
         self.skill_gate_blocks = 0
+        self.design_read = False          # デザインの決まり（同梱の design スキル）を読んだか・道具の結果の中だけで見る
+        self.design_blocks = 0
+        self.design_task = False          # 依頼が画面の設計（_design_note）
+        self.researched = False           # この会話で手本を調べた（WebSearch・WebFetch・Browser を使った）
+        self.research_blocks = 0
         self.since_plan = 0
         self.review_noted = False
         self.plan_notes = 0
@@ -163,6 +219,9 @@ class Aids:
         gate = self._skill_gate_note(request, names)
         if gate:
             parts.append(gate)
+        dn = self._design_note(request)
+        if dn:
+            parts.append(dn)
         if toolhints.enabled():
             sk = skilltool.discover(cwd) if "Skill" in names and skilltool.enabled() else []
             hint, named = toolhints.suggest(a.first_request or request, names, sk, history, extra_names=set(LISTED) if "Tools" in names else set())
@@ -398,6 +457,99 @@ class Aids:
             where = "outside" if outside else "local"
             self.a._count("skill_gate_done:" + (where if getattr(r, "ok", False) else where + "_failed"))
 
+    # ── デザインの決まりの門（2026-11-28 オーナー指示「デザイン面のルールを web-artifacts-builder 使うように変更して強制して。
+    #    LAPS にも導入させて」・Terminal 経由）。画面のファイルを書く前に、同梱の design スキルを読ませる。
+    #    ★読んだかは道具の結果（Skill の出力）の中の目印だけで見る。止める文には目印を入れない（入れると止めた瞬間に通る）。
+    def design_hold(self, real: str, inp: dict) -> str:
+        try:
+            return self._design_block(real, inp)
+        except Exception:  # noqa: BLE001 — 門の不具合で走行を止めない
+            return ""
+
+    def _design_block(self, real: str, inp: dict) -> str:
+        if not _on("LAPS_DESIGN_GATE") or real not in _DESIGN_TOOLS or not _ui_target(real, inp):
+            return ""
+        if not self.design_read and self._design_seen():
+            self.design_read = True
+        if self.design_read:
+            return self._research_block(real, inp)
+        self.design_blocks += 1
+        if self.design_blocks > 3:              # 3 回止めても読まないなら通す（走行を固めない）・数えて残す
+            self.a._count("design_gate_gave_up")
+            self.design_read = True
+            return ""
+        self.a._count("design_gate_blocked")
+        # ★ハーネスが決まりの本文を渡す（2026-11-28 オーナー「Skill というよりハーネスとして取り込めない？」）。
+        #   Skill を呼ぶ手間を省く＝止めるのは 1 回だけ。渡した後は通す（読んだことと同じ）。
+        rules = _design_rules()
+        if rules:
+            self.design_read = True
+            return ("Not run yet: this is the first screen file in this conversation. Follow these design rules, then call this "
+                    "tool again (adjust what you were about to write if it breaks one). For a new screen or a large rework, look "
+                    "at 2-3 references first (section 0) and write what you take and avoid:\n\n" + rules)
+        return ("Not run yet: this edits a screen file. First load the design rules with Skill(name=\"design\") and follow "
+                "them, then call this tool again.")
+
+    # ── 手本を調べてから作る（2026-11-28 オーナー「ハーネスにデザイン設計の際にサンプルサイトとかを調べるようにさせる動作を組み込む」）──
+    def _research_block(self, real: str, inp: dict) -> str:
+        if self.researched or not _on("LAPS_DESIGN_RESEARCH"):
+            return ""
+        if not (self.design_task or _big_change(real, inp)):
+            return ""                      # 既にある画面の小さな直しでは止めない
+        if self._research_seen():
+            self.researched = True
+            return ""
+        self.research_blocks += 1
+        if self.research_blocks > 1:       # 止めるのは 1 回だけ（調べられない時に固めない）
+            self.a._count("design_research_skipped")
+            self.researched = True
+            return ""
+        self.a._count("design_research_blocked")
+        return ("Not run yet: before building this screen, look at 2-3 good references of the same kind — WebSearch for "
+                "similar products, sites or (for games) the Game UI Database and well-rated games of the genre, then WebFetch "
+                "or Browser to look at one or two. Search with generic words only, never the names of the user's products, "
+                "hosts or files. Then write 1-3 lines: what you take from them and what you avoid, and call this tool again. "
+                "If the internet cannot be reached, say so and call it again.")
+
+    def _research_seen(self) -> bool:
+        try:
+            raw = self.a.t.raw
+        except Exception:  # noqa: BLE001
+            return False
+        for m in raw:
+            if m.get("role") == "tool" and m.get("name") in _RESEARCH_TOOLS and not str(m.get("content") or "").startswith("Error"):
+                return True
+        return False
+
+    def _design_note(self, request: str) -> str:
+        """画面の設計の依頼なら、始めにデザインの決まりと「手本を調べる」を渡す（ファイルの種類で分からない画面も拾う）。"""
+        req = (request or "").strip()
+        if (not _on("LAPS_DESIGN_GATE") or self.a.child or len(req) < 8 or not _DESIGN_ASK.search(req)):
+            return ""
+        self.design_task = True
+        if self.design_read or self._design_seen():
+            self.design_read = True
+            return ""
+        rules = _design_rules()
+        if not rules:
+            return ""
+        self.design_read = True
+        self.a._count("design_rules_on_request")
+        return ("[Harness] This request involves designing a screen or UI. Follow these design rules; start by looking at "
+                "2-3 references (section 0) before you build:\n\n" + rules)
+
+    def _design_seen(self) -> bool:
+        """この会話の道具の結果に、design スキルの本文が入っているか（前の依頼で読んだ物も数える）。"""
+        try:
+            raw = self.a.t.raw
+        except Exception:  # noqa: BLE001
+            return False
+        for m in raw:
+            # 道具の結果か、ハーネスが依頼に添えた物（bw_note・モデルも利用者も付けられない）だけを見る
+            if (m.get("role") == "tool" or (m.get("role") == "user" and m.get("bw_note"))) and DESIGN_MARK in str(m.get("content") or ""):
+                return True
+        return False
+
     @_quiet("")
     def blocked(self, name: str, inp: dict, said: str) -> str:
         """走らせない理由（間を挟んだ繰り返し・往復・行き詰まりのまま説明なし）。手本: Qwen Code の loopDetection・OpenHands の stuck_detector。"""
@@ -461,6 +613,10 @@ class Aids:
         head: list[str] = []
         tail: list[str] = []
         self._skill_gate_after(real, inp, r)
+        if real == "Skill" and DESIGN_MARK in str(r.output or ""):
+            self.design_read = True
+        if real in _RESEARCH_TOOLS:
+            self.researched = True         # 届かなかった時（網が無い）も、調べようとしたので止め続けない
         for c in disclose.call_changes(real, inp):
             self.sys_changes.append((c, r.ok))
         self._ledger(real, inp, r, raw)
@@ -525,6 +681,9 @@ class Aids:
 
     @_quiet(None)
     def job_note(self, note: str) -> None:
+        if "is almost out of memory" in note:   # shell.Jobs.host_note（2026-12-01）: 画面の帯にも出す（利用者あて＝日本語）
+            self.a._count("host_critical")
+            self.a.out.notice("host_low", self.a.rid, message="この機械のメモリが残りわずかです。背景の仕事を見直させています")
         m = _JOB_END.search(note)
         if m:
             self.job_ended(m.group(1), int(m.group(2)), note)

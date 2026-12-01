@@ -213,6 +213,10 @@ def list_skills(workspace: str) -> dict[str, tuple[Path, str]]:
     return found
 
 
+_DESIGN_Q = re.compile(r"\b(ui|ux|design|frontend|front-end|css|html|style|styling|layout|screen|page|component|react|"
+                       r"tailwind|dashboard|landing|theme|web app|gui)\b|デザイン|画面|見た目|レイアウト|スタイル", re.I)
+
+
 def skill(inp: dict, ctx: Ctx) -> Result:
     name = str(inp.get("name") or "").strip()
     if name.lower() == "none" and not inp.get("action"):    # スキルの門で「合う物が無い」（engine/aids.py）
@@ -227,7 +231,13 @@ def skill(inp: dict, ctx: Ctx) -> Result:
         out = skilltool.skill_tool(dict(inp))
         ok = getattr(out, "ok", None)
         ok = (not str(out).lstrip().startswith("Error:")) if ok is None else bool(ok)
-        body, cut = clip(ctx, str(out))
+        text = str(out)
+        # ★画面の作業の検索では、同梱のデザインの決まり（design）を先頭に出す（2026-11-28 オーナー指示・Terminal 経由）。
+        if str(inp.get("action") or "").lower() == "search" and "design" in found and _DESIGN_Q.search(str(inp.get("q") or "")):
+            text = ("Bundled and required for screen work: Skill(name=\"design\") — the design rules for HTML/CSS/JSX/TSX/"
+                    "Vue/Svelte. The harness also hands them over on your first screen file edit.\n\n" + text)
+            ok = True
+        body, cut = clip(ctx, text)
         return Result(body, ok=ok, kind="ok" if ok else "error", head=name or str(inp.get("q") or "search"), truncated=cut)
     if name not in found:
         near = ", ".join(sorted(found)[:40])

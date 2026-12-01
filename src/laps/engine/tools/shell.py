@@ -243,6 +243,7 @@ class Jobs:
         self.items: dict[str, Job] = {}
         self._n = 0
         self._lock = threading.Lock()
+        self._host_noted: float | None = None   # メモリが危ないと伝えた時の空き（さらに悪くなったら言い直す・収まったら None）
 
     def start(self, command: str, cwd: str, keep_stdin: bool = False, box: str = "") -> Job:
         kind, exe = resolve_shell()
@@ -408,8 +409,43 @@ class Jobs:
         except Exception:
             pass
 
+    def _host_due(self) -> dict | None:
+        """背景の仕事が動いていて、メモリが危なく、まだ伝えていない（か 0.5GiB 以上悪くなった）なら測りを返す。"""
+        if not any(x.background and not x.done.is_set() for x in self.items.values()):
+            return None
+        try:
+            from ...oc.hostload import pressure
+            p = pressure()
+        except Exception:
+            return None
+        if not p.get("on"):
+            self._host_noted = None
+            return None
+        avail = float((p.get("mem") or {}).get("avail") or 0)
+        if self._host_noted is not None and avail > self._host_noted - 0.5 * 2**30:
+            return None
+        return p
+
+    def host_note(self) -> str:
+        """メモリが危ないときの知らせ（背景の仕事の一覧と止め方つき）。1 つの状態は 1 回だけ。"""
+        p = self._host_due()
+        if p is None:
+            return ""
+        self._host_noted = float((p.get("mem") or {}).get("avail") or 0)
+        from ...oc.hostload import pressure_text
+        mine = [x for x in self.items.values() if x.background and not x.done.is_set()]
+        lines = "\n".join(f"  {x.id}: {x.command[:100]}" for x in mine[:8])
+        return (pressure_text(p) + "\n"
+                f"Your background jobs still running on this machine:\n{lines}\n"
+                "If this continues the user's computer can freeze and need a restart. Act now: stop or shrink the job that "
+                "uses the most memory (BashOutput(id=..., kill=true)), lower its worker count when you restart it, or move "
+                "heavy work to another machine. If the largest program is not yours, tell the user instead of stopping it. "
+                "New background jobs are refused on this machine until memory recovers.")
+
     def needs_look(self, j: Job) -> bool:
-        """長い待ちを切り上げる理由があるか（止まっている・入力を待っている）。知らせは notes() が出す。"""
+        """長い待ちを切り上げる理由があるか（止まっている・入力を待っている・メモリが危ない）。知らせは notes() が出す。"""
+        if self._host_due() is not None:
+            return True
         if self.is_server(j):
             return False
         now = time.monotonic()
@@ -458,6 +494,9 @@ class Jobs:
                 out.append(f"Background job {j.id} has made no progress for {int(now - j.progress_at)} seconds (no output, no CPU). "
                            "It may be stuck, or waiting on a lock or the network. Check it with BashOutput; stop it with "
                            "BashOutput(kill=true) if it is stuck.")
+        host = self.host_note()
+        if host:
+            out.insert(0, host)
         return out
 
 
@@ -650,6 +689,20 @@ def bash(inp: dict, ctx: Ctx) -> Result:
     hint = poll_hint(command, ctx)
     if hint:
         notes.append(hint)
+    # ★メモリが危ない間は、新しい背景の仕事を起こさない（2026-12-01・背景の仕事でオーナーの機械が固まり再起動した）。
+    #   前で走る命令は通す（止める・調べる道を塞がない）。見るだけの背景の命令も通す。自動で止めることはしない。
+    try:
+        from ...oc.hostload import pressure, pressure_text
+        host_p = pressure()
+    except Exception:
+        host_p = {"on": False}
+    if host_p.get("on"):
+        if (inp.get("run_in_background") or keep_stdin or (shellaid.is_server(command) and not ctx.child)) and not read_only(command):
+            return fail("Not started: " + pressure_text(host_p) + "\nNew background jobs are refused on this machine until "
+                        "memory recovers (about 8% free). Stop or shrink a running job first (BashOutput(id=..., kill=true)), "
+                        "or run the work on another machine. If the memory is used by programs that are not yours, tell the "
+                        "user.", kind="denied", head=command[:200])
+        notes.append("Warning: " + pressure_text(host_p) + " Do not start more heavy work on this machine now.")
     box = _box_for(inp, ctx, kind, notes)
     try:
         job = ctx.jobs.start(command, cwd, keep_stdin=keep_stdin, box=box)

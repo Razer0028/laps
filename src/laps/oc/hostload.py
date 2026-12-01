@@ -206,6 +206,60 @@ def _top_memory(n: int = 3) -> list[tuple[str, int]]:
         return []
 
 
+# ── メモリ切れの見張り（2026-12-01） ─────────────────────────────────
+# オーナーの機械（32GB の Windows）で、背景の仕事（GPU の 2 本と 6 ワーカー・孤児の子）が空きメモリを 0 にしコミットも超え、
+# オーナーが再起動した（11-30 夜）。上の Watch は道具の結果に一行を添えるだけで、背景の仕事を待つ間は誰も見ていなかった。
+# ここは「危ない」かだけを安く答える（GlobalMemoryStatusEx・/proc/meminfo だけ・5 秒の控え）。
+# 入る線と抜ける線を分ける（ちらつきで断ったり許したりを繰り返さない）。コミットは Windows だけ（Linux の CommitLimit は
+# overcommit の設定で意味が変わる）。
+MEM_CRIT_FRAC, MEM_CRIT_BYTES = 0.05, 1.0 * 2**30
+MEM_CLEAR_FRAC, MEM_CLEAR_BYTES = 0.08, 1.5 * 2**30
+COMMIT_CRIT_FRAC, COMMIT_CLEAR_FRAC = 0.04, 0.07
+_PRESS: dict = {"at": -1e9, "on": False, "mem": {}}
+
+
+def guard_on() -> bool:
+    """LAPS_HOST_GUARD（既定 1・0 で切る）。LAPS_HOSTLOAD=0 でも切れる。"""
+    return enabled() and (os.environ.get("LAPS_HOST_GUARD") or "1").strip().lower() not in ("0", "false", "off", "no")
+
+
+def _critical(m: dict, on: bool) -> bool:
+    tot, av = m.get("total") or 0, m.get("avail")
+    if not tot or av is None:
+        return False                                   # 測れないときは「危ない」と言わない（測れない＝無制限ではないが、止める根拠にもしない）
+    frac, floor, cfrac = ((MEM_CLEAR_FRAC, MEM_CLEAR_BYTES, COMMIT_CLEAR_FRAC) if on
+                          else (MEM_CRIT_FRAC, MEM_CRIT_BYTES, COMMIT_CRIT_FRAC))
+    if av < max(floor, frac * tot):
+        return True
+    ct, ca = m.get("commit_total") or 0, m.get("commit_avail")
+    return bool(ct and ca is not None and ca < cfrac * ct)
+
+
+def pressure(max_age: float = 5.0) -> dict:
+    """メモリが危ないか。{"on": bool, "mem": {...}}。max_age 秒より新しい測りは使い回す。"""
+    if not guard_on():
+        return {"on": False, "mem": {}}
+    with _LOCK:
+        now = time.monotonic()
+        if now - _PRESS["at"] >= max_age:
+            m = _memory()
+            _PRESS.update(at=now, mem=m, on=_critical(m, bool(_PRESS["on"])))
+        return {"on": bool(_PRESS["on"]), "mem": dict(_PRESS["mem"])}
+
+
+def pressure_text(p: dict) -> str:
+    """危ない状態の一文（モデルあて・英語）。上位のプログラムも添える（tasklist は 1 秒ほど・危ないときだけ）。"""
+    m = p.get("mem") or {}
+    bits = []
+    if m.get("total"):
+        bits.append(f"memory {_gb(m.get('avail') or 0)} free of {_gb(m['total'])}")
+    if m.get("commit_total"):
+        bits.append(f"commit (RAM + page file) {_gb(m.get('commit_avail') or 0)} left of {_gb(m['commit_total'])}")
+    tops = _top_memory()
+    top = (" Largest programs: " + ", ".join(f"{n} {_gb(b)}" for n, b in tops) + ".") if tops else ""
+    return f"{socket.gethostname()} is almost out of memory: {'; '.join(bits)}.{top}"
+
+
 class Watch:
     """1 走行（1 つのエージェントの本体）につき 1 つ。"""
 

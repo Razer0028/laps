@@ -26,7 +26,7 @@ from tests.test_term_app import FakeClient  # noqa: E402
 
 RELAY = "http://relay.test:8745/v1"
 SERVER = "http://p40.test:8741/v1"
-KNOWN = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-1")
+KNOWN = ("claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5-2")
 
 
 class Lab:

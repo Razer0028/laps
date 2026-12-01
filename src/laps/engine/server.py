@@ -44,6 +44,17 @@ GUIDANCE_MAX = 4000
 LIVE_INBOX_TYPES = ("inject", "cancel", "answer")
 
 
+
+def _release_browser_view() -> None:
+    """内蔵ブラウザを PC の幅で見せていたら戻す（oc/browsercdp.py・2026-11-28）。ブラウザを使っていない走行では読み込みもしない。"""
+    mod = sys.modules.get("laps.oc.browsercdp")
+    if mod is None:
+        return
+    try:
+        mod.release_view()
+    except Exception:  # noqa: BLE001 — 戻せなくても走行の終わりは壊さない
+        pass
+
 class Rejected(Exception):
     pass
 
@@ -659,6 +670,7 @@ class Server:
                 self.out.notice("changes", spec.id, files=changed, undo=True, message=undo.summary(changed, agent._ja()),
                                 final=True)
         fields = agent.done_fields(text)
+        _release_browser_view()
         t.write_meta(ended=time.time(), outcome=agent.outcome)
         t.close()
         llm.close()

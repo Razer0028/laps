@@ -69,6 +69,8 @@ SLOTS_SECS = 1.0           # /slots（生成の速さ・文脈）
 MODELCTL_SECS = 15.0       # モデル切り替えの口（載っているモデル・電力の上限・周波数）
 HIST = 600                 # 履歴の長さ（点の数。幅 2 倍ぶんあれば足りる）
 TOOLS_KEEP = 400           # 道具の一覧に残す数
+TOOL_RESULT_KEEP = 60_000  # 道具 1 つの結果を持つ量（中身の窓が出す分・2026-11-28）
+MIN_W, MIN_H = 50, 16      # これより小さい端末では「小さすぎる」と言う（2026-11-28）
 PLACEHOLDER = "やりたいことを書く（/ でコマンド・F1 でヘルプ）"
 
 
@@ -733,7 +735,7 @@ class HeaderBar(Widget):
         if ws.startswith(home):
             ws = "~" + ws[len(home):]
         sess = tui.ctx.session or ""
-        extra = f"  ⌂ {ws}" + (f"  ⧉ {sess[:12]}" if sess else "")
+        extra = f"  ⌂ {ws}" + (f"  ⧉ {slash.short_id(sess)}" if sess else "")   # 末尾 6 字＝/resume で打つ呼び名（前は日付の頭で見分けられなかった）
         if privacy_on():
             mid, extra = mask_private(mid), mask_private(extra)
         room = w - t.cell_len - right.cell_len - 1
@@ -1139,7 +1141,7 @@ class FooterBar(Widget):
         # (キー, 名前, 優先度)。狭いときは優先度の低いものから落とし、並びは保つ（^Q 終了と F1 は最後まで残す）。
         keys = ([("^C", "中断", 0), ("Enter", "割り込み", 1), ("^T", "強制割り込み", 3), ("PgUp", "遡る", 4),
                  ("F1", "ヘルプ", 2), ("^Q", "終了", 0)] if busy else
-                [("Enter", "送信", 0), ("Alt+Enter", "改行", 3), ("上下", "履歴", 5), ("/", "コマンド", 4),
+                [("Enter", "送信", 0), ("Alt+Enter", "改行", 1), ("上下", "履歴", 5), ("/", "コマンド", 4),
                  ("Tab", "移動", 6), ("PgUp", "遡る", 5), ("^L", "消去", 7), ("F1", "ヘルプ", 1), ("F5", "モデル", 2),
                  ("F2-4", "箱", 6),
                  ("^Q", "終了", 0)])
@@ -1168,6 +1170,49 @@ class FooterBar(Widget):
 # --------------------------------------------------------------------------
 # 小窓
 # --------------------------------------------------------------------------
+
+class SessionPickModal(ModalScreen[Optional[str]]):
+    """/resume の一覧（2026-11-28 オーナー「resume とかも ID 長すぎて入力するの面倒」）。上下で選んで Enter・Esc で閉じる。
+    行は「時刻・末尾 6 字・最後の依頼」。全部の id は打たなくてよい。"""
+
+    BINDINGS = [Binding("escape", "close", "閉じる")]
+    DEFAULT_CSS = """
+    SessionPickModal { align: center middle; background: #0d0a0a 45%; }
+    SessionPickModal > Vertical { width: 90%; max-width: 120; height: auto; max-height: 85%;
+        border: round #d0463c; background: #140e0e; padding: 1 2; }
+    SessionPickModal OptionList { height: auto; max-height: 24; border: none; background: #140e0e; }
+    """
+
+    def __init__(self, rows: list, current: str | None) -> None:
+        super().__init__()
+        self.rows = rows
+        self.current = current
+
+    def compose(self) -> ComposeResult:
+        opts = []
+        for i, r in enumerate(self.rows):
+            t = Text()
+            when = time.strftime("%m-%d %H:%M", time.localtime(r["mtime"])) if r.get("mtime") else "           "
+            t.append(("● " if r["id"] == self.current else "  ") + when + "  ", style=T.NOTE)
+            t.append(slash.short_id(r["id"]) + "  ", style=T.META)
+            t.append(r.get("last") or "（依頼の文なし）", style=f"bold {T.TEXT}")
+            opts.append(Option(t, id=f"s{i}"))
+        with Vertical() as v:
+            v.border_title = f"[{T.ALERT}]/resume[/] 続けるセッション"
+            v.border_subtitle = "Enter で続ける・Esc で閉じる"
+            yield OptionList(*opts, id="sp")
+
+    def on_mount(self) -> None:
+        self.query_one("#sp", OptionList).focus()
+
+    def on_option_list_option_selected(self, ev: OptionList.OptionSelected) -> None:
+        oid = str(ev.option.id or "")
+        if oid.startswith("s") and oid[1:].isdigit():
+            self.dismiss(self.rows[int(oid[1:])]["id"])
+
+    def action_close(self) -> None:
+        self.dismiss(None)
+
 
 class AskModal(ModalScreen[str]):
     """本体の問い（AskUserQuestion）。番号か自由な文。Esc は空で返す（本体に判断させる）。"""
@@ -1374,6 +1419,7 @@ class BlackwallTui(App):
     #tools > .datatable--header {{ background: {BG}; color: {T.META}; text-style: bold; }}
     #tools > .datatable--cursor {{ background: {T.CHIP_BG}; color: {T.TEXT}; }}
     #tools > .datatable--hover {{ background: #1e1312; }}
+    #small {{ display: none; height: 1fr; content-align: center middle; }}
     #inbox {{ height: auto; max-height: 10; border: round {BOX}; border-title-color: {T.ALERT};
               border-subtitle-color: {T.NOTE}; border-subtitle-align: right; background: {BG}; }}
     #inbox:focus-within {{ border: round {BOX_FOCUS}; }}
@@ -1407,6 +1453,8 @@ class BlackwallTui(App):
         self.cfg = cfg
         self.tel = Telemetry()
         self.ready = False
+        self.boot_failed = False
+        self._quit_armed = 0.0             # 手が空いている時の ^C を 2 秒以内にもう一度で終わる
         self.turn_running = False
         self.slash_running = False
         self.queue: collections.deque[str] = collections.deque()
@@ -1425,6 +1473,7 @@ class BlackwallTui(App):
         self._resume = resume
         self._closing = False
         self._user_hidden: set[str] = set()
+        self._user_shown: set[str] = set()    # F2・F3 で自分で開いた箱（低い端末でも畳まない）
         # ★推論機の数（bw-metrics）が一度も取れない間は server の箱をたたみ、agent の箱に横幅を譲る（_auto_srv）。
         #   F2 で開いたら（_srv_pinned）数が取れなくても出したまま。
         self._srv_pinned = False
@@ -1461,6 +1510,7 @@ class BlackwallTui(App):
         with Vertical(id="inbox"):
             yield PromptArea(self.history, id="inp", placeholder=PLACEHOLDER)
         yield FooterBar(self)
+        yield Static(id="small")
 
     def on_mount(self) -> None:
         self._main_tid = threading.get_ident()
@@ -1470,7 +1520,7 @@ class BlackwallTui(App):
         tb.border_title = f"[b {T.ALERT}]4[/] [b]tools[/b]"
         tb.border_subtitle = "Enter で中身"
         self.query_one("#inbox").border_title = "❯ 依頼"
-        self.query_one("#inbox").border_subtitle = f"Enter 送信{SEP}Alt+Enter 改行"
+        self.query_one("#inbox").border_subtitle = ""
         tools = self.query_one("#tools", ToolsTable)
         tools.add_column(" ", key="mark", width=1)
         tools.add_column("ツール", key="name", width=9)
@@ -1492,6 +1542,23 @@ class BlackwallTui(App):
         top = self.query_one("#top")
         top.styles.height = 8 if h < 30 else 11 if h < 48 else 14
         self.query_one("#toolsbox").display = w >= 96 and "toolsbox" not in self._user_hidden
+        # ★低い端末では上の箱（server・agent）を畳み、チャットに行を回す（80x24 でチャットが 7 行しか無かった・2026-11-28 の
+        #   敵対レビュー）。F2・F3 で開けば出す。★小さすぎる端末では、崩れた画面ではなく「小さすぎる」と言う。
+        short = h < 26 and not ({"srv", "agent"} & self._user_shown)
+        top.display = (not short) and (self.query_one("#srv").display or self.query_one("#agent").display)
+        small = w < MIN_W or h < MIN_H
+        for wid in ("#hdr", "#mid", "#inbox", "#ftr"):
+            try:
+                self.query_one(wid).display = not small
+            except Exception:
+                pass
+        if small:
+            top.display = False
+        msg = self.query_one("#small", Static)
+        msg.display = small
+        if small:
+            msg.update(Text(f"端末が小さすぎます（いま {w}x{h}・最低 {MIN_W}x{MIN_H}）\n広げると元に戻ります。^Q で終了",
+                            style=T.ALERT, justify="center"))
 
     def _fit_console(self) -> None:
         log = self.query_one("#log", RichLog)
@@ -1625,6 +1692,8 @@ class BlackwallTui(App):
                 old = self._tool_order.pop(0)
                 self._tool_entries.pop(old, None)
                 self._child_stats.pop(old, None)
+                for k in [k for k, v in self._tool_keys.items() if v == old]:   # 古い行の対応も消す（長い会話で増え続けた）
+                    self._tool_keys.pop(k, None)
                 try:
                     tools.remove_row(str(old))
                 except Exception:
@@ -1645,7 +1714,7 @@ class BlackwallTui(App):
             return
         e.done = True
         e.ok = bool(ev.get("ok")) if "ok" in ev else True
-        e.result = str(ev.get("result") or "")
+        e.result = str(ev.get("result") or "")[:TOOL_RESULT_KEEP]   # 中身の窓が出す分だけ持つ（大きな結果 × 400 件で太った）
         e.summary = ev.get("summary") if isinstance(ev.get("summary"), dict) else None
         e.secs = round(time.time() - e.t0, 1)
         try:
@@ -1748,7 +1817,7 @@ class BlackwallTui(App):
             inbox.border_subtitle = "  ".join("/" + c for c in cands) if cands else "知らないコマンド（/help）"
         else:
             inbox.border_title = f"[{T.ALERT}]❯[/] 依頼"
-            inbox.border_subtitle = f"Enter 送信{SEP}Alt+Enter 改行"
+            inbox.border_subtitle = ""   # 足の帯と同じ案内は出さない（2026-11-28 の敵対レビュー: 3 か所に同じ案内）
 
     def _auto_srv(self) -> None:
         """推論機の数が一度も取れない間は server の箱をたたむ（頭の帯に「server 不通 F2」とだけ残す）。
@@ -1802,6 +1871,7 @@ class BlackwallTui(App):
         try:
             ctx.client.start()
         except Exception as e:
+            self.boot_failed = True        # ★入力を待ちの列に積み続けない（2026-11-28 の敵対レビュー: 起動に失敗しても「待ち N 件」が増え続けた）
             self.console_out.print(Text(f"{T.MARK_BAD} エンジンを起動できません: {e}", style=T.S_BAD))
             self.console_out.print(Text("  → --debug FILE で全文を取ってください。^Q で終了します。", style=T.S_META))
             return
@@ -1809,7 +1879,7 @@ class BlackwallTui(App):
         if _config.migrated:
             self.say("設定を今の既定に合わせました: " + " / ".join(_config.migrated) + "（戻すなら /policy と /ethics）")
         if self._resume:
-            self.say(f"セッション {self._resume} の続きから")
+            self.say(f"セッション {slash.short_id(self._resume)} の続きから（{self._resume}）")
         appmod._startup_probe(ctx)
         if appmod.is_first_run(ctx):
             self.say("→ やりたいことを、そのまま書いてください。コマンドの一覧は /help、キーは F1。")
@@ -1829,6 +1899,12 @@ class BlackwallTui(App):
         area.load_text("")
         area.reset_history_pos()
         self._remember(text)
+        if self.boot_failed:
+            self.say("エンジンが起動していないので送れません（^Q で終了して、--debug FILE で起動し直してください）", T.ALERT)
+            return
+        if text.lower() in ("/resume", "/res") and not self.turn_running and not self.slash_running and self.ready:
+            self._pick_session()
+            return
         if self.turn_running and not text.startswith("/"):
             self._inject(text, force=False)
             return
@@ -1837,6 +1913,23 @@ class BlackwallTui(App):
             self.say(f"（待ち {len(self.queue)} 件: 今の作業が終わったら送ります）", T.NOTE)
             return
         self._start(text)
+
+    def _pick_session(self) -> None:
+        """/resume だけを打った時は、一覧の小窓から選ぶ（番号も id も打たなくてよい）。"""
+        try:
+            rows = slash.list_sessions(slash._client_home(self.ctx))
+        except Exception as e:
+            self.say(f"一覧を読めません: {e}", T.ALERT)
+            return
+        if not rows:
+            self.say("セッションはまだありません（何か話しかけると最初のセッションができます）", T.NOTE)
+            return
+        self.ctx._resume_rows = [r["id"] for r in rows]
+
+        def _chosen(sid: str | None) -> None:
+            if sid:
+                self._start(f"/resume {sid}")
+        self.push_screen(SessionPickModal(rows, self.ctx.session), _chosen)
 
     def _start(self, text: str) -> None:
         if text.startswith("/"):
@@ -1875,8 +1968,11 @@ class BlackwallTui(App):
 
     def _slash_worker(self, text: str) -> None:
         name = text[1:].split(None, 1)[0].lower() if text[1:].strip() else ""
+        before = self.ctx.session
         try:
             slash.dispatch(self.ctx, text)
+            if name.startswith("res") and self.ctx.session != before:
+                name = "resume"            # 別のセッションへ移った＝前の会話の道具と数字を消す（_slash_done）
             if name == "help" or (name and "help".startswith(name) and len(name) >= 2):
                 self.say("全画面のキーは F1 で出ます。", T.NOTE)
         except Exception as e:
@@ -1892,7 +1988,7 @@ class BlackwallTui(App):
 
     def _slash_done(self, name: str) -> None:
         self.slash_running = False
-        if name == "clear":
+        if name in ("clear", "resume"):
             self.tel.reset_conversation()
             tools = self.query_one("#tools", ToolsTable)
             tools.clear()
@@ -1936,15 +2032,19 @@ class BlackwallTui(App):
             done.set()
 
         try:
-            self.call_from_thread(self.push_screen, AskModal(q, opts), _got)
-        except Exception:
-            return ""
-        done.wait()
-        try:
-            self._pending_asks.remove(done)
-        except ValueError:
-            pass
-        return box["v"]
+            try:
+                self.call_from_thread(self.push_screen, AskModal(q, opts), _got)
+            except Exception:
+                return ""
+            while not done.wait(0.5):      # 閉じる途中なら待ち続けない（前は答えが来るまで永遠に待った）
+                if getattr(self, "_closing", False):
+                    return ""
+            return box["v"]
+        finally:
+            try:
+                self._pending_asks.remove(done)
+            except ValueError:
+                pass
 
     def _confirm_blocking(self, question: str) -> bool:
         """y/N の確かめ（2026-11-03・/model stop）。AskModal に「はい・いいえ」を出す。Esc・空はいいえ。
@@ -1960,15 +2060,19 @@ class BlackwallTui(App):
             done.set()
 
         try:
-            self.call_from_thread(self.push_screen, AskModal(question, ["はい", "いいえ"], "番号で（Esc・空はいいえ）"), _got)
-        except Exception:
-            return False
-        done.wait()
-        try:
-            self._pending_asks.remove(done)
-        except ValueError:
-            pass
-        return box["v"].strip().lower() in ("1", "はい", "y", "yes")
+            try:
+                self.call_from_thread(self.push_screen, AskModal(question, ["はい", "いいえ"], "番号で（Esc・空はいいえ）"), _got)
+            except Exception:
+                return False
+            while not done.wait(0.5):
+                if getattr(self, "_closing", False):
+                    return False
+            return box["v"].strip().lower() in ("1", "はい", "y", "yes")
+        finally:
+            try:
+                self._pending_asks.remove(done)
+            except ValueError:
+                pass
 
     # -- 操作 ----------------------------------------------------------
 
@@ -1987,7 +2091,13 @@ class BlackwallTui(App):
         if self.turn_running and self._keys is not None:
             self._keys.press()
             return
-        self.notify("終了は ^Q か /exit", timeout=2)
+        # ★ヘルプの「もう一度 ^C で終了」と合わせる（前は案内を出すだけで終わらなかった・2026-11-28 の敵対レビュー）
+        now = time.monotonic()
+        if now - self._quit_armed < 2.0:
+            self.action_quit_app()
+            return
+        self._quit_armed = now
+        self.notify("もう一度 ^C で終了（^Q でも終了）", timeout=2)
 
     def action_escape(self) -> None:
         # ★欄に文字があれば Esc は強制割り込み（止めてその一言をすぐ渡す・UI の onEscape と同じ・2026-10-19）。
@@ -2020,11 +2130,13 @@ class BlackwallTui(App):
 
     def action_clear_view(self) -> None:
         self.query_one("#log", RichLog).clear()
+        self.notify("表示だけ消しました（会話は続いています・新しく始めるなら /clear）", timeout=3)
 
     def action_toggle(self, wid: str) -> None:
         w = self.query_one(f"#{wid}")
         w.display = not w.display
         (self._user_hidden.discard if w.display else self._user_hidden.add)(wid)
+        (self._user_shown.add if w.display else self._user_shown.discard)(wid)
         if wid == "srv":
             self._srv_pinned = bool(w.display)   # 自分で開いたら、数が取れなくても出したまま（_auto_srv）
             self._srv_auto_hidden = False
@@ -2081,17 +2193,19 @@ class BlackwallTui(App):
         tb.add_column(style=T.TEXT)
         rows = [
             ("Enter", "送る（実行中は割り込み＝区切りでエンジンに渡す）"),
-            ("Alt+Enter / Ctrl+J", "改行"),
+            ("Alt+Enter / Ctrl+J", "改行（tmux や SSH では Ctrl+J が確実）"),
             ("上 / 下", "履歴（1 行目・最終行で）"),
-            ("^C / Esc", "中断（1 回目）・もう一度 ^C で終了。文字を選んでいれば写す"),
+            ("^C", "実行中は中断。手が空いている時は 2 秒以内にもう一度で終了。文字を選んでいれば写す"),
+            ("Esc", "実行中は中断。欄に文字があれば強制割り込み（^T と同じ）"),
             ("^T", "強制割り込み（いまの生成と Bash を止めて渡す）"),
             ("PgUp / PgDn", "チャットを遡る・進む（ホイールも可）"),
             ("Tab / Shift+Tab", "依頼の欄・チャット・ツールの一覧を移る"),
             ("Enter（ツールの一覧で）", "そのツールの入力と結果の全文"),
             ("^L", "チャットの枠を消す（エンジンのチャットは続く・新しいチャットは /clear）"),
-            ("F2 / F3 / F4", "server・agent・tools の箱を出す・隠す"),
+            ("F2 / F3 / F4", "server・agent・tools の箱を出す・隠す（高さ 26 行未満では上の箱を畳む・tools は幅 96 列から）"),
+            ("/resume", "続けるセッションを一覧から選ぶ（/resume 番号・/resume last・/resume <末尾 6 字> でも）"),
             ("F5", "モデルを選ぶ（Claude API と推論サーバーを 1 つの一覧で・送り先も合わせて変わる）。止まっている推論サーバーは選ぶと起動"),
-            ("^Q", "終了"),
+            ("^Q", "終了（終わる時に続きから始める打ち方を出す）"),
             ("", ""),
             ("server", "推論サーバーの GPU（使用率・温度・電力・VRAM）（推論サーバー の bw-metrics :8742）。Claude API のときはモデルと今月の額"),
             ("agent", "生成の速さ（推論サーバーの /slots・語/秒）・コンテキスト（| は要約を始める量）・ツール・要約"),

@@ -529,6 +529,7 @@ class Page:
         self._chooser_left = False
         self.snap: Snap | None = None
         self._agent_text = ""                      # 操作中の表示の札の文（act が決める）
+        self._emu: tuple | None = None              # PC の幅で見せている間の (本当の幅, 本当の高さ, 縮める比)
 
     # -- 線 -----------------------------------------------------------------------------------------------------------
     def c(self, method: str, params: dict | None = None, session: str = "", timeout: float = 10.0) -> dict:
@@ -1056,6 +1057,11 @@ class Page:
         return f"{verb}: {str(target)[:80]}" if target not in (None, "") else verb
 
     def mouse(self, kind: str, x: float, y: float, **kw) -> None:
+        # ★PC の幅で縮めて見せている間は、入力の位置は縮めた後の画面の位置（ページの座標 × 縮める比）。
+        #   2026-11-28 実 Chrome で確かめた: 比 0.3125 で、ページの座標のまま送ると外れ、比を掛けると当たる。
+        if self._emu:
+            k = self._emu[2]
+            x, y = x * k, y * k
         self.c("Input.dispatchMouseEvent", {"type": kind, "x": x, "y": y, **kw}, "", 6.0)
 
     def press(self, x: float, y: float, count: int = 1, button: str = "left") -> None:
@@ -1640,12 +1646,49 @@ class Page:
         return ToolResult("\n".join(out), data=data)
 
     # -- 入口 -----------------------------------------------------------------------------------------------------------
+    # -- PC の幅で見る（2026-11-28 オーナー「内蔵ブラウザをサイドバーにある状態で操作すると、サイドバー用の解像度で見えてしまう」）--
+    #   サイドバーの狭い枠（数百 px）のままだと、ページはスマホ向けの並びになり、エージェントの写真もその形になる。
+    #   エージェントが操作する間だけ、DevTools の Emulation でページを PC の幅（1280px）で並べ、枠の幅に縮めて見せる
+    #   （人には全体が縮んで見え、写真は 1280px 幅で撮れる）。走行の終わりに戻す（release_view・engine/server.py）。
+    #   ★操作の合間には戻さない（look で見た位置と、次の click の位置がずれる）。幅は open と look のたびに測り直す。
+    DESKTOP_W = 1280
+
+    def _desktop_view(self, refresh: bool = False) -> None:
+        if self.line.kind != "app" or (os.environ.get("LAPS_BROWSER_DESKTOP") or "1").strip() == "0":
+            return
+        if self._emu and not refresh:
+            return
+        try:
+            if self._emu:
+                self.c("Emulation.clearDeviceMetricsOverride", {})
+                self._emu = None
+            st = self.state()
+            w, h = int(st.get("w") or 0), int(st.get("h") or 0)
+            if not w or not h or w >= 1000:        # 十分に広い（別の窓に出した時など）なら何もしない
+                return
+            scale = w / self.DESKTOP_W
+            self.c("Emulation.setDeviceMetricsOverride", {"width": self.DESKTOP_W, "height": max(400, round(h / scale)),
+                                                          "deviceScaleFactor": 0, "mobile": False, "scale": scale})
+            self._emu = (w, h, scale)
+        except CdpError:
+            self._emu = None                       # 使えない線（古い WebView2 など）でも操作は続ける
+
+    def release_view(self) -> None:
+        if not self._emu:
+            return
+        self._emu = None
+        try:
+            self.c("Emulation.clearDeviceMetricsOverride", {})
+        except CdpError:
+            pass
+
     def act(self, inp: dict) -> ToolResult:
         action = str(inp.get("action") or "")
         if action == "open":
             self.pump()
             self._agent_text = self.agent_label(inp)
             res = self.open(inp)
+            self._desktop_view(refresh=True)
             self.agent("say", {"text": self._agent_text})     # 開いた後のページにも出す（移った先では消えている）
             return res
         self.pump()
@@ -1661,6 +1704,7 @@ class Page:
             return ToolResult("Error: the user pressed 止める (Stop) on the L.A.P.S bar in the page. Do not continue operating "
                               "the browser; tell the user where you stopped and ask what to do next.", ok=False, kind="denied")
         self._agent_text = self.agent_label(inp)
+        self._desktop_view(refresh=action == "look")
         self.agent("say", {"text": self._agent_text})
         self.agent("busy", {"on": True})
         try:
@@ -1757,6 +1801,13 @@ def page() -> Page:
                 _PAGE.line.close()
             _PAGE = Page(AppLine() if kind == "app" else PipeLine())
     return _PAGE
+
+
+def release_view() -> None:
+    """走行の終わりに、PC の幅の見せ方を戻す（engine/server.py）。ページが無ければ何もしない。"""
+    pg = _PAGE
+    if pg is not None:
+        pg.release_view()
 
 
 def close() -> None:

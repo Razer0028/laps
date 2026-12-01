@@ -320,6 +320,13 @@ def _syntax_note(path: str, text: str) -> str:
         items += pycheck.diagnose(path, text) if not e else []
     except Exception:
         pass
+    # ★同梱のスキルの決まりのうち機械で当てられる物（画面・PowerShell とバッチの文字コード・Dockerfile・oc/writecheck.py・2026-11-28）。
+    try:
+        if (os.environ.get("LAPS_WRITE_CHECK") or "1").strip() != "0":
+            from . import writecheck
+            items += writecheck.diagnose(path, text)
+    except Exception:
+        pass
     if items:
         note += ("\n\nDiagnostics (the file was written; fix these unless they are intended):\n"
                  f"<diagnostics file=\"{path}\">\n" + "\n".join(f"- {x}" for x in items) + "\n</diagnostics>")

@@ -322,3 +322,23 @@ def test_eval_returns_values_and_errors(page):
 def test_file_url_points_to_serve(page):
     r = bt.run({"action": "open", "url": "file:///tmp/x.html"})
     assert not r.ok and "Serve" in str(r)
+
+
+@pytest.mark.parametrize("label,want", [("Plain", "plain"), ("InSameFrame", "sameframe"), ("FarButton", "far")])
+def test_narrow_panel_is_shown_at_desktop_width_and_clicks_still_land(page, label, want):
+    """サイドバーの狭い枠（2026-11-28 オーナー「サイドバー用の解像度で見えてしまう」）: PC の幅で並べて枠に縮める。押す位置はずれない。"""
+    if page.line.kind != "app":
+        pytest.skip("only the app's WebView2 is narrowed in the sidebar")
+    real = page.state
+    page.state = lambda *a, **k: {**real(*a, **k), "w": 400, "h": 800}      # 狭い枠を真似る（本物の窓は 1280）
+    page._desktop_view(refresh=True)
+    page.state = real
+    assert page._emu[:2] == (400, 800)
+    assert page.ev("innerWidth") == 1280, "ページは PC の幅で並ぶ"
+    r = bt.run({"action": "click", "text": label})
+    assert r.ok, r
+    assert want in hits(page)
+    shot = bt.run({"action": "look"})
+    assert shot.ok
+    bc.release_view()
+    assert page._emu is None and page.ev("innerWidth") == 1280      # 戻すと本物の窓の幅（試験の Chrome は 1280）

@@ -409,10 +409,17 @@ def test_main_json_answers_ask_with_empty(fake_serve, capsys):
     assert types == ["ask", "done"]
 
 
-def test_main_resume_is_passed_to_first_send(fake_serve, capsys):
-    fake_serve["scripts"].append([{"type": "done", "outcome": "accepted", "session": "keep"}])
-    app.main(["-p", "x", "--resume", "keep", "--backend", "http://127.0.0.1:9/v1"])
-    assert fake_serve["made"][0].sent[0]["session"] == "keep"
+def test_main_resume_is_passed_to_first_send(fake_serve, capsys, tmp_path, monkeypatch):
+    # ★2026-11-28: --resume は在るセッションに決めてから渡す（短い指定・打ち間違いで新しい空の会話を始めない）
+    monkeypatch.setenv("LAPS_HOME", str(tmp_path / "home"))
+    from laps.session import sessions_dir
+    sid = "20261128_101530_keep01"
+    (sessions_dir() / sid).mkdir(parents=True)
+    (sessions_dir() / sid / "messages.jsonl").write_text('{"role": "user", "content": "x"}\n', encoding="utf-8")
+    fake_serve["scripts"].append([{"type": "done", "outcome": "accepted", "session": sid}])
+    app.main(["-p", "x", "--resume", "keep01", "--backend", "http://127.0.0.1:9/v1"])
+    assert fake_serve["made"][0].sent[0]["session"] == sid
+    assert app.main(["-p", "x", "--resume", "nothere", "--backend", "http://127.0.0.1:9/v1"]) == 2
 
 
 def test_main_start_failure_prints_red_and_quits(fake_serve, capsys, tmp_path, monkeypatch):

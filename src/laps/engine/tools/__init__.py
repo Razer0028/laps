@@ -98,6 +98,7 @@ class Ctx:
     changes: Any = None                                # この依頼の取り消しの控え（engine/undo.py の RunChanges）
     answer_only: bool = False                          # Ask モード: 質問に答えるために道具を使う（Bash は読むだけ・書く道具は渡さない）
     poll_hinted: bool = False                          # 眠って覗く命令（sleep 30; tail log）に待ち方を 1 回伝えた
+    detach_hinted: bool = False                        # 監視の繰り返しを nohup/& で切り離した命令に 1 回伝えた（2026-12-01 夜）
     web_redirected: set = field(default_factory=set)   # Desktop の launch で開かずに Browser を案内した Web ページ（2 回目は開く）
     skill_gate: str = ""                               # スキルの門の段（engine/aids.py _set_gate・Skill の none が見る）
 

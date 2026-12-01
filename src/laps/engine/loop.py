@@ -55,6 +55,13 @@ UNREAD_NOTE = ("[Harness] Your last tool call could not be read, so nothing ran:
                "Write the call again with the exact tool name and put each argument in its own parameter tag.")
 FALLBACK_CTX = {"claude": 200_000}
 
+#: 「監視・見張りを続ける」「N 分おきに確認する」と約束する言い方（_watch_promise・2026-12-01 夜）。
+_KEEP_WATCH = re.compile(
+    r"(?:監視|見張り|モニタ(?:リング)?|経過観察)[^。\n]{0,30}(?:続け|継続|続行)|"
+    r"\d+\s*分(?:おき|ごと|毎|間隔)に?[^。\n]{0,30}(?:確認|監視|見張|チェック|報告|見ます|見て)|"
+    r"\b(?:keep|continue|will continue)\s+(?:monitoring|watching|checking|to monitor|to watch|to check)\b|"
+    r"\bcheck (?:back|again) (?:in|every)\b|\bevery \d+\s*min(?:ute)?s?\b", re.I)
+
 
 
 def _max_call_id(raw: list) -> int:
@@ -374,6 +381,7 @@ class Agent:
         self._inbox_watch = False
         self._schemas: list[dict] | None = None
         self._slot_park = ""               # 子を起こす前に保存した親の席（engine/slots.py）
+        self._watch_nudged = False         # 「監視を続けます」で終えようとしたのを 1 回止めた（_watch_promise）
         self._slot_restore = ""            # 次の手番の前に戻す席のファイル
         self._other_llms: list[LLM] = []   # 別の推論機で動いている子の線（止めるときに一緒に切る・engine/childengine.py）
         self._ctx_nudges = 0               # 子の文脈の目安を越えて促した回数
@@ -979,6 +987,12 @@ class Agent:
                 mon_at = time.monotonic() + 1.0
                 if self.aids.monitor_ready():
                     break
+                # ★監視の形の仕事が新しい行を出したら起こして一言報告させる（2026-12-01 夜・shell.Jobs.watcher_output）
+                watch = jobs.watcher_output()
+                if watch:
+                    self._count("bg_park_watch_wake")
+                    self._note("[Harness] " + watch)
+                    break
             if wake_every > 0 and time.monotonic() - t0 >= wake_every:
                 self._note(f"[Harness] {len(jobs.waiting())} background job(s) still running after {int(time.monotonic() - t0)} seconds. "
                            "Tell the user how far they have got.")
@@ -987,6 +1001,27 @@ class Agent:
         self._count("bg_park_secs", int(time.monotonic() - t0))
         self._take_job_notes()
         return True
+
+    def _watch_promise(self, text: str) -> str:
+        """「監視を続けます」「5 分おきに確認します」と書いて終えようとしたのに、待てる仕事が何も動いていなければ、1 回だけ止めて
+        続け方を直させる（2026-12-01 夜 オーナー「ClaudeAPI で使うと監視してといってもタスク終了してしまう」: nohup で切り離した
+        見張りを残して「監視は 5 分おきに続けます」と書き、走行が閉じた）。割り込みの後でも効かせる（その時も途中に問いがあった）。"""
+        if self.child or self._watch_nudged or "Bash" not in self.tools or self.ctx.answer_only:
+            return ""
+        if os.environ.get("LAPS_WATCH_PROMISE", "1").strip() == "0" or not _KEEP_WATCH.search(text or ""):
+            return ""
+        jobs = self.ctx.jobs
+        if jobs is not None and jobs.waiting():
+            return ""
+        self._watch_nudged = True
+        self._count("watch_promise_nudge")
+        self.out.notice("answer_nudge", self.rid, message="監視を続けると書いたのに見張る仕事が動いていないので、続け方を直させています")
+        return ("[Harness] You wrote that you will keep monitoring, but nothing is running that L.A.P.S can wait on: when you end "
+                "this turn the run ends and the monitoring stops (a loop started with nohup or & is not seen, and nobody reads its "
+                "log). If the user asked you to keep watching, start the checking loop now as a background job: Bash with "
+                "run_in_background=true, for example `while true; do <check>; sleep 300; done` (without nohup or &). L.A.P.S then "
+                "keeps the run open, wakes you each time it prints, and you tell the user what changed in one or two sentences. "
+                "If you are done, say plainly that you stopped monitoring.")
 
     # ── 走行 ──────────────────────────────
     def _task_of(self, request: str) -> str:
@@ -1374,6 +1409,10 @@ class Agent:
             if self._inbox:
                 continue
             if self._park():
+                continue
+            note = self._watch_promise(turn.text)
+            if note:
+                self._note(note)
                 continue
             # 途中で一言あった走行には「続けさせる」促しをかけない。手番を終えるかはモデルが一言に従って決める
             # （2026-10-12 オーナー「Todoリストをエージェント側が優先してモデルに作業を続けさせたりしました」: 中断の指示の後、

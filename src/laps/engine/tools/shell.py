@@ -199,6 +199,7 @@ class Job:
     deferred: bool = False             # BashOutput(wait) を 1 回、待たずに返して先の仕事を促した（2026-11-22）
     box: object = None                 # 命令ごとの囲い（Windows の Job Object・hostlimit.contain）。数える・孫まで止める
     stop_reason: str = ""              # 安全装置が止めた理由（"host_memory"）
+    watch_at: float = 0.0              # 監視の形の仕事の新しい行でモデルを起こした時刻（Jobs.watcher_output）
 
     def text(self, start: int = 0) -> str:
         return decode(bytes(self.buf[start:]))
@@ -232,6 +233,27 @@ def poll_hint(command: str, ctx: Ctx) -> str:
         return ""
     ctx.poll_hinted = True
     return POLL_HINT
+
+
+#: 監視の繰り返しを L.A.P.S から切り離して起こす命令（2026-12-01 夜 オーナー「ClaudeAPI で使うと監視してといってもタスク終了して
+#: しまう」: モデルが `nohup bash -c 'while …; sleep 300; done' > watch.log &` で見張りを起こし、「5 分おきに続けます」と書いて手番を
+#: 終えた。追っている仕事が 0 なので走行は閉じ、watch.log は誰も読まない）。
+_DETACHED = re.compile(r"\bnohup\b|\bsetsid\b|\bdisown\b|\bStart-Process\b|\bstart\s+/b\b|&\s*(?:$|\n|;|disown)", re.I)
+_LOOP = re.compile(r"\b(?:while|until|for)\b[\s\S]*?\b(?:sleep|Start-Sleep|timeout(?:\.exe)?\s+/t)\b|\bwatch\s+-n\b", re.I)
+DETACH_HINT = ("This starts a repeating loop detached from L.A.P.S (nohup, setsid or a trailing &). L.A.P.S cannot see it: when you "
+               "end your turn the run ends and nothing reads its output, so the monitoring silently stops. To keep monitoring, run "
+               "the loop itself as a background job with run_in_background=true (without nohup or &): the run stays open while it "
+               "runs, and you are woken each time it prints a new line.")
+
+
+def detach_hint(command: str, ctx: Ctx) -> str:
+    """監視の繰り返しを切り離して起こしたら、走行が閉じると誰も読まないことを 1 回だけ伝える。"""
+    if ctx.child or ctx.detach_hinted:
+        return ""
+    if not (_DETACHED.search(command or "") and _LOOP.search(command or "")):
+        return ""
+    ctx.detach_hinted = True
+    return DETACH_HINT
 
 
 _ASKS_INPUT = re.compile(r"(\[y/n\]|\(y/n\)|\[yes/no\]|password:|passphrase|press any key|続行するには|enter to continue)\s*$", re.I)
@@ -620,6 +642,28 @@ class Jobs:
                 "heavy work to another machine. If the largest program is not yours, tell the user instead of stopping it. "
                 "New background jobs are refused on this machine until memory recovers.")
 
+    def watcher_output(self) -> str:
+        """走行を閉じずに待っている間、監視の形の仕事（`while …; do …; sleep N; done`）が新しい行を出したら、その行をモデルへ渡す
+        知らせにして返す（2026-12-01 夜 オーナー「監視してといってもタスク終了してしまう」: 待つ間は仕事の終わり・停滞・入力待ちで
+        しか起きず、監視の報告が最長 6 時間届かなかった）。出し終わるまで 0.5 秒待ち（監視は出した後に眠る）、同じ仕事では LAPS_PARK_REPORT_SEC（既定 60）秒あける。"""
+        try:
+            gap = float(os.environ.get("LAPS_PARK_REPORT_SEC") or 60)
+        except ValueError:
+            gap = 60.0
+        now = time.monotonic()
+        for j in self.running():
+            if not is_waiter(j.command) or len(j.buf) <= j.read_pos or now - j.last_output < 0.5 or now - j.watch_at < gap:
+                continue
+            new = j.text(j.read_pos).strip()
+            j.read_pos = len(j.buf)
+            j.watch_at = now
+            if not new:
+                continue
+            return (f"Background job {j.id} printed new output while you waited:\n{new[-1500:]}\n"
+                    "Tell the user in one or two sentences what changed, then end your turn. The job keeps running and "
+                    "L.A.P.S wakes you at its next output.")
+        return ""
+
     def needs_look(self, j: Job) -> bool:
         """長い待ちを切り上げる理由があるか（止まっている・入力を待っている・メモリが危ない）。知らせは notes() が出す。"""
         if self._host_due() is not None or self.guard_msgs:
@@ -871,6 +915,9 @@ def bash(inp: dict, ctx: Ctx) -> Result:
                     f"BashOutput(id=\"{same.id}\"), or stop it with kill=true before starting it again.", head=command[:200])
     keep_stdin = bool(inp.get("stdin")) and not ctx.child
     hint = poll_hint(command, ctx)
+    if hint:
+        notes.append(hint)
+    hint = detach_hint(command, ctx)
     if hint:
         notes.append(hint)
     # ★メモリが危ない間は、新しい背景の仕事を起こさない（2026-12-01・背景の仕事でオーナーの機械が固まり再起動した）。

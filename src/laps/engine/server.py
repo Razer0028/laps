@@ -28,6 +28,7 @@ from .loop import Agent, Limits
 from .memory import Memory
 from .session import EventLog, Transcript, clean_json
 from .tools import Ctx, base_tools
+from .tools import files as _files
 from .tools.misc import load_todos
 from .tools.shell import Jobs, resolve_shell
 from .wire import PROTOCOL, Out, log
@@ -603,6 +604,7 @@ class Server:
         ctx = Ctx(workspace=spec.workspace, root=t.root, cancel=cancel, preempt=preempt, jobs=self.jobs,
                   app_caps=spec.app_caps, mode=spec.mode, vision=info.vision, answer_only=spec.toolset in HANDS_OFF)
         ctx.ask = lambda q, o, d: self._ask(spec, ctx, q, o, d)
+        _files.load_seen(ctx)                  # 前の依頼で全文を書いたファイル（Write を Read からやり直させない・2026-12-01）
         if spec.toolset not in HANDS_OFF:   # 依頼ごとの取り消しの控え（engine/undo.py）
             ctx.changes = undo.begin(t.root, spec.id)
         if spec.app_caps:
@@ -656,6 +658,7 @@ class Server:
                 slots.end(llm, t.id)
             except Exception:  # noqa: BLE001
                 pass
+            _files.save_seen(ctx)
         created = (agent.memory.new_files() if agent.memory else []) or list(dict.fromkeys(ctx.created))
         if created:
             top = ", ".join(os.path.basename(p) for p in created[:6])

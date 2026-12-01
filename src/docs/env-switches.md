@@ -26,12 +26,12 @@
 | `LAPS_HOME` | ~/.laps（旧い ~/.blackwall が在ればそのまま使う・laps/paths.py） | エージェントの状態（セッション・監査ログ・PROMPTS 既定位置・checkpoints 既定位置・TodoWrite/Task の帳簿）を置く根。**自己保護の対象パスもここ基準**（`policy._self_home()`）。試験は必ず `tmp_path` へ退避させること（`tests/conftest.py` の `_isolate_blackwall_home` を参照）。 | `laps/engine/tools/misc.py:185` | 15 |
 | `LAPS_HOOKS` | 1 | 利用者のフック（`<LAPS の家>/hooks.json`・Claude Code の hooks と同じ書き方: PreToolUse・PostToolUse・UserPromptSubmit・Stop）。0 で全部止める（2026-11-19） | `laps/engine/hooks.py:49` | 1 |
 | `LAPS_NO_INTERPRETERS` | (未設定) | `1` で `python3`/`python`/`node`/`pytest`/`make` を workspace の許可リストから外す （既定では workspace でも実行できる——インタプリタは中身をゲートが見られないので workspace は「境界」ではないという弱点そのもの）。 | `laps/policy.py:131` | 1 |
-| `LAPS_POLICY` | workspace | 実行モード。`readonly` / `workspace` / `off` / `trusted` のいずれか以外は `readonly` に落ちる（`policy._mode()`）。★注意: `laps/envpack.py:150` は 同じ判定を `os.environ.get("LAPS_POLICY", "").strip().lower() == "trusted"` と **別実装**しており、既定 `""` を使っているため**未設定時（実際の既定は trusted）に trusted と判定できない**——sudo のヒント文が出るべき場面で出ない。詳細は `docs/policy-modes.md` の「食い違い」節。 | `laps/engine/server.py:223` | 5 |
+| `LAPS_POLICY` | workspace | 実行モード。`readonly` / `workspace` / `off` / `trusted` のいずれか以外は `readonly` に落ちる（`policy._mode()`）。★注意: `laps/envpack.py:150` は 同じ判定を `os.environ.get("LAPS_POLICY", "").strip().lower() == "trusted"` と **別実装**しており、既定 `""` を使っているため**未設定時（実際の既定は trusted）に trusted と判定できない**——sudo のヒント文が出るべき場面で出ない。詳細は `docs/policy-modes.md` の「食い違い」節。 | `laps/engine/server.py:224` | 5 |
 | `LAPS_PROMPT_DIR` | <src>/PROMPTS | system prompt（guardrails.md 等）を読む場所。自己保護の対象木にも入る。 | `laps/ethics.py:67` | 3 |
 | `LAPS_SSH_HOSTS` | (空) | readonly/workspace/off で ssh の接続先を許可するホスト名のカンマ区切りリスト。空なら trusted 以外は ssh 全拒否。trusted は無視（接続先を縛らない）。 | `laps/policy.py:520` | 1 |
 | `LAPS_SECRET_TREES` | (空) | 機微な物を置くフォルダ（`:` 区切り）。ここの中を再帰で読む命令と、ここを作業場所にする命令を readonly/workspace で断る。 | `laps/policy.py:219` |
-| `LAPS_TASK` | 1 | 子のエージェントの道具 Task を渡す（engine/tools/task.py）。0 で渡さない（2026-11-19 旧い oc/delegate を外して書き直した） | `laps/engine/tools/__init__.py:214` | 1 |
-| `LAPS_WORKSPACE` | os.getcwd() | `workspace` モードで書き込みを許す根ディレクトリ。gateway/serve が spec ごとに上書きする。 | `laps/engine/server.py:135` | 12 |
+| `LAPS_TASK` | 1 | 子のエージェントの道具 Task を渡す（engine/tools/task.py）。0 で渡さない（2026-11-19 旧い oc/delegate を外して書き直した） | `laps/engine/tools/__init__.py:218` | 1 |
+| `LAPS_WORKSPACE` | os.getcwd() | `workspace` モードで書き込みを許す根ディレクトリ。gateway/serve が spec ごとに上書きする。 | `laps/engine/server.py:136` | 12 |
 
 ## 倫理の刻み（ethics.py）
 
@@ -56,8 +56,8 @@
 | `LAPS_NO_STARTUP_PROBE` | （未設定＝確かめる） | `1` にすると、端末版（TUI）が**起動時に送り先へ聞きに行く確認をやめる**。既定では、対話で起動したときだけ `/health` と `/v1/models` を 1 回ずつ・**1 秒で打ち切って**聞き、①届かない ②見出しのモデル名を送り先が出していない、のどちらかのときだけ 1〜2 行で知らせる（問題が無ければ何も出さない）。llama-server は知らないモデル名でも黙って応えるので、設定が古いと見出しだけが嘘をつく——それを送る前に言うための確認。試験は `tests/conftest.py` が既定で `1` にしている（網を叩かない）。 | `laps/term/app.py:934` | 未設定 |
 | `LAPS_RECONNECT_SECS` | `90` | **走行の途中で**推論機に繋がらなくなったとき、戻ってくるのを待つ秒数（2 秒おきに `/health` を見て、戻ったら送り直す）。`0` で待たない（従来どおり即失敗）。★待つのは**一度でも応答を受けた後だけ**＝1 通目の接続失敗は今までどおりすぐ理由を言って失敗する。推論機の再起動（モデルの切替・置き場の移動）は 21GB の読み直しで 15〜26 秒かかり、旧形ではその間の 1 回の接続拒否で数時間の走行が終わっていた。待っている間は `on_wait` で知らせる。中断されたら即座に抜ける。 | `laps/backend.py:1156` | `90` |
 | `LAPS_ENV_SCRUB` | （未設定＝外す） | `0` にすると、Bash 道具が走らせる命令へ、名前に `KEY`・`SECRET`・`TOKEN` を含む環境変数もそのまま渡す（従来の挙動）。★既定で外す理由: `env` 1 回で鍵（例: 中継の `LAPS_GATEWAY_TOKEN`）が会話の記録に載り、要約や記憶を通って外へ出うる。手本は Codex の `protocol/src/shell_environment.rs` の既定の除外（2026-11-11 オーナー了承）。 | `laps/engine/tools/shell.py:79` | 1 |
-| `LAPS_APPLY_PATCH` | 1 | ApplyPatch 道具（`engine/tools/patch.py`・Codex の apply_patch と同じ形の差分で複数のファイルを 1 回で変える・全部当ててから書く）を載せるか。`0` で外す（Bash の `apply_patch <<'EOF'` の読み替えは残る）。2026-11-11 オーナー了承。 | `laps/engine/tools/patch.py:356` | 1 |
-| `LAPS_ASK_KEEP_PREFIX` | 1 | Ask の依頼を Agent の前置きと道具の一覧で走らせる（Ask で始めた新しい会話も・2026-11-14。前置きはアプリの指示の違いでは作り直さない）（`engine/server.py` の `_ask_keeps_prefix`）。書く道具は実行のときに断り、依頼の後ろに Ask の一言を足す。`0` で従来どおり（Ask 用の短い前置きと 9 本の道具に替える）。★既定で有効な理由: 前置きと道具の一覧が替わると推論機の控えが 1 文字目から使えず、切り替えのたびに会話を頭から読み直す（2026-11-13 の記録: Agent→Ask の 4 回すべて・53K〜154K トークン・138〜435 秒）。会話が Ask で始まっていて Agent の前置きがまだ無いときは、どちらの値でも Ask の前置き。 | `laps/engine/server.py:456` |
+| `LAPS_APPLY_PATCH` | 1 | ApplyPatch 道具（`engine/tools/patch.py`・Codex の apply_patch と同じ形の差分で複数のファイルを 1 回で変える・全部当ててから書く）を載せるか。`0` で外す（Bash の `apply_patch <<'EOF'` の読み替えは残る）。2026-11-11 オーナー了承。 | `laps/engine/tools/patch.py:359` | 1 |
+| `LAPS_ASK_KEEP_PREFIX` | 1 | Ask の依頼を Agent の前置きと道具の一覧で走らせる（Ask で始めた新しい会話も・2026-11-14。前置きはアプリの指示の違いでは作り直さない）（`engine/server.py` の `_ask_keeps_prefix`）。書く道具は実行のときに断り、依頼の後ろに Ask の一言を足す。`0` で従来どおり（Ask 用の短い前置きと 9 本の道具に替える）。★既定で有効な理由: 前置きと道具の一覧が替わると推論機の控えが 1 文字目から使えず、切り替えのたびに会話を頭から読み直す（2026-11-13 の記録: Agent→Ask の 4 回すべて・53K〜154K トークン・138〜435 秒）。会話が Ask で始まっていて Agent の前置きがまだ無いときは、どちらの値でも Ask の前置き。 | `laps/engine/server.py:457` |
 | `LAPS_SHELL_SANDBOX` | auto | Bash 道具の囲い（bubblewrap・`engine/tools/shellbox.py`）。`auto`＝開発モードだけ囲う／`on`＝どのモードでも／`off`＝囲わない。囲いの中は根が読むだけで、作業場・`/tmp`・`/var/tmp`・Blackwall の置き場・家の道具の置き場（`.cache` `.npm` `.local` `.cargo` など）だけ書ける。作業場の `.git` は読むだけ。モデルは `Bash(sandbox=false, reason=…)` で外を選べる（関所 policy.py はそのまま効く）。Linux で bwrap が動くときだけ。手本は Codex の linux-sandbox（2026-11-11 オーナー「開発の作業だけ囲う」で了承）。 | `laps/engine/tools/shellbox.py:50` | 1 |
 | `LAPS_UNDO` | （未設定＝控える） | `0` にすると、依頼ごとの取り消しの控え（`engine/undo.py`・会話の置き場の `undo/<依頼>/`）を取らない。控えがあると、依頼の終わりに「変えたファイル（+行 −行）」を出し、`/undo` で直前の依頼の変更を戻せる（依頼の後に変わったファイルは上書きしない・Bash の変更は戻らない）。手本は Codex の turn_diff_tracker と旧い中核の checkpoint.py（2026-11-11）。 | `laps/engine/undo.py:226` | 1 |
 | `LAPS_KEEP_ENV` | （空） | 外さずに残す環境変数の名前をコンマで並べる（例: `GH_TOKEN,HF_TOKEN`）。大文字小文字は区別しない。`LAPS_ENV_SCRUB` で外す物のうち、命令が本当に要る物だけを残すため。 | `laps/engine/tools/shell.py:81` | 1 |
@@ -74,7 +74,7 @@
 | `LAPS_WAIT_DEFER` | 1 | ★2026-11-22 オーナー「JOB の完了まで待機する動作をバックグラウンド待機にして、その他の作業を先回りで進めておく動作にできる？」。BashOutput(wait≥30 秒) を、予定表に未着手（pending）が残っていて仕事がまだ動いていれば、1 つの仕事につき 1 回だけ待たずに返し、結果を使わない項目を先に進めるよう促す（結果が要るならもう一度呼べば待つ）。子・send・kill・終わった仕事・サーバーでは先送りしない。前置きの背景の仕事の 1 行も「待つ前に結果を使わない仕事を」に替える。11-10〜22 の 305 走行で BashOutput(wait) が道具の時間の 71%（12.3 時間）・うち 8.9 時間は未着手が残ったまま待っていた。`0` で切る（前置きも旧の 1 行）。前置きが変わるので、続きの会話は次の 1 回だけ頭から読み直す。数え: `wait_deferred`・`tools_while_deferred`・`wait_after_defer`。 | `laps/engine/prompt.py:78` | 1 |
 | `LAPS_BASH_SNAPSHOT` | 1 | ★2026-11-20 壊す形の Bash の前に状態を控える（engine/tools/bashsafe.py）。rm・mv・sed -i・`>` の上書き・cp の上書き先（PowerShell の Remove-Item・Set-Content など）が触る既存のファイルを依頼の控えへ入れて /undo と Rewind で戻せるようにし（フォルダは 2000 個・256MB まで）、systemctl・*-Service の前後の状態を比べて戻し方を添え、ip・iptables・nft・ufw の前に網の状態を控えのフォルダへ書き出す。語の形だけで決める（取りこぼしはありうる）。`0` で止める。 | `laps/engine/tools/bashsafe.py:33` | 1 |
 | `LAPS_CONSTRUCT_AUTO` | 1 | ★2026-11-20 依頼の始めに、強く当たる記憶（点数 0.45 以上・まだ文脈に無い物）を**断片だけ**最大 2 件添える（`[Memory]`・中身は出さない・開くのはモデルが Construct(open, why) で）。続きの依頼でも毎回・依頼の後ろに足すので前の文字列は変えない。外部の評価で「記憶を引かない（走行の 8%）」が最優先の指摘になったため。★10-21 のオーナーの判断（自動で中身を添えない）と違うのは、中身を渡さない所。見せた数 `construct_auto_shown`・開いた数 `construct_auto_opened`。`0` で止める。 | `laps/oc/construct.py:500` | 1 |
-| `LAPS_CONSTRUCT` | 1 | Construct（手掛かりで思い出す記憶・oc/construct・2026-10-20 オーナー「導入してください。慎重に一つづつ正確に」「名前は Construct」）。~/.blackwall/construct.db に、出来事・分かったこと・行き止まり・効いた直し方・利用者の訂正・やり残しを「要旨 1 行＋場所＋出どころ」で持つ。★2026-10-21 から記憶の中身は自動で添えない（オーナー「自動で添える機能自体がだめ」・★11-20 から断片だけは LAPS_CONSTRUCT_AUTO で添える）: モデルが道具 Construct で思い出し（query で断片だけ・点数は手掛かりの当たり×ACT-R の活性×出どころ×フォルダ）、要る物を open と why（今の作業との関係）で開く。ハーネスに残すのは、利用者の訂正の止め・記録・呼ぶべき場面の数え（construct_shadow_*）。推論機は呼ばない。設計 DESIGN-memory-20261020.md。`0` で全部止める。 | `laps/engine/tools/__init__.py:215` | 1 |
+| `LAPS_CONSTRUCT` | 1 | Construct（手掛かりで思い出す記憶・oc/construct・2026-10-20 オーナー「導入してください。慎重に一つづつ正確に」「名前は Construct」）。~/.blackwall/construct.db に、出来事・分かったこと・行き止まり・効いた直し方・利用者の訂正・やり残しを「要旨 1 行＋場所＋出どころ」で持つ。★2026-10-21 から記憶の中身は自動で添えない（オーナー「自動で添える機能自体がだめ」・★11-20 から断片だけは LAPS_CONSTRUCT_AUTO で添える）: モデルが道具 Construct で思い出し（query で断片だけ・点数は手掛かりの当たり×ACT-R の活性×出どころ×フォルダ）、要る物を open と why（今の作業との関係）で開く。ハーネスに残すのは、利用者の訂正の止め・記録・呼ぶべき場面の数え（construct_shadow_*）。推論機は呼ばない。設計 DESIGN-memory-20261020.md。`0` で全部止める。 | `laps/engine/tools/__init__.py:219` | 1 |
 | `LAPS_DONE_CRITERIA` | 1 | 何かを作る・直す・まとめる依頼で、①走行の初めに「できたと言える条件」を依頼の言葉で書き出させ（TodoWrite に 1 つずつ・元と同じを求める依頼は数で比べる項目も）②終える前に 1 回、結果を依頼と 1 つずつ照らし合わせて「✓ 条件 — 確かめ方」「✗ 条件 — 足りない物」を書かせる（ファイルを書き換え・道具を 8 回以上使った走行だけ・答えに一覧が既にあれば聞かない）。2026-10-19 オーナー了承（開発中のゲームの走行で、動いた時点で満足し、求められた構造と照らさずに終えた）・10-20「進めていいです」。`0` で両方を切る。 | `laps/engine/aids.py:236` | 1 |
 | `LAPS_SYSCHANGE_GATE` | 1 | 作業フォルダの外のシステムの設定（/etc への書き込み・systemctl の再起動・resolvectl・ufw・ip route・apt install など・ssh で送る物も）を変える呼び出しが、本文の無い手番に来たときの扱い（oc/disclose）。既定（1）は★ハーネスが何を変えるかを 1 行知らせて、そのまま走らせる（2026-10-30 オーナー「進めていいです」・旧は走らせずに言わせた＝毎回 1 手番を使った: Sonnet の TB で 8 本中 5 本）。`block` で旧の形（1 走行 1 回止めて言わせる・2026-10-20 SNS の撮影の走行で本文が空のまま DNS の設定を書き換えたのがきっかけ）。`0` で知らせもしない（最後の答えに付ける「この作業で変えたシステムの設定」の一覧は切らない）。 | `laps/engine/aids.py:362` | 1 |
 | `LAPS_PROGRESS` | 1 | 道具の呼び出しに `progress`（利用者への一文: 何が分かり、次に何をするか）の欄を足し、画面に出す（道具には渡さない）。2026-10-30 オーナー「内部思考を出さないようにしてモデルに対して、タスク状況を報告しながら進めるように」。本文で頼んでも小さいモデルは書かない（道具の手番に一言を添えた割合: Opus 12〜21%・Sonnet 14%・KAT 1〜4%・North 0%）。`0` で欄を足さない（端末版は思考の全文を出す）。 | `laps/oc/localguide.py:401` | 1 |
@@ -82,7 +82,7 @@
 | `LAPS_HTTP_TRUST_ENV` | 1（未設定=proxy を尊重） | 推論機への httpx が OS の HTTP(S)_PROXY/NO_PROXY を読むか。既定は読む（proxy 経由でしか届かない機械があるため）。0 で proxy を無視して直結（proxy が LAN を横取りする環境向け）。 | `laps/backend.py:301` | 2 |
 | `LAPS_BROWSER` | （空＝Edge/Chrome を探す） | Serve 道具の撮影（screenshot=true）に使う headless のブラウザの実行ファイル（2026-10-10）。 | `laps/oc/servetool.py:134` | 1 |
 | `LAPS_GATEWAY_RUN_MAX_SECS` | 43200 | 画面の接続が切れても走行中の会話を生かしておく上限（秒）。走行が終わってから猶予（600 秒）を数える（2026-10-10）。 | `laps/gateway.py:576` | 1 |
-| `LAPS_GREP_SECS` | 60 | rg が無い機械で Grep が探す時間の上限（秒）。超えたらそこまでの結果と打ち切った旨を返す（2026-10-10）。 | `laps/engine/tools/files.py:714` | 1 |
+| `LAPS_GREP_SECS` | 60 | rg が無い機械で Grep が探す時間の上限（秒）。超えたらそこまでの結果と打ち切った旨を返す（2026-10-10）。 | `laps/engine/tools/files.py:801` | 1 |
 | `LAPS_COMPACT_CONTINUE` | `1` | `0` で、要約を会話の続きとして頼むのをやめ、会話を文字にまとめ直す従来の形にする（毎回ゼロから読む）。2026-11-03。 | engine/compact.py:0 |
 | `LAPS_COMPACT_AT` | （空＝Gemma は 64000・GLM は 30000・それ以外は窓−出力の上限） | 要約を始める文脈の語数（8192 以上）。Gemma は 2026-10-13 に 45000 → 64000（要約のたびに事実と手引きが落ちるのを減らす・P40 の Gemma は長い文脈でも生成の落ちが 15% ほど）。 | `laps/engine/compact.py:69` | 1 |
 | `LAPS_IMAGE_HISTORY` | 3 | 会話に画像のまま残す枚数の基準。古い画像は文字（パスの一行）に替えるが、★読み込みの控えが切れないよう 3 枚ごとにまとめて決める。★2026-11-16〜 その画像から後ろが長い（推定 1.2 万トークン超）物は替えずに画像のまま残す（替えるとそこから後ろを全部読み直すため）・要約の後にまとめて替える。決めた事は記録に残し変えない。 | `laps/engine/loop.py:527` | 1 |
@@ -101,7 +101,7 @@
 | `LAPS_REMOTE_DESKTOP` | （未設定＝受ける） | `0` で、この機械のゲートウェイが中継越しの画面操作（操作の線の `desktop`・Claude Code の MCP の desktop 道具が使う）を断る。2026-10-14 オーナー「B で進めて」（Claude のセッションから Blackwall のデスクトップ操作を使う）。ゲートウェイはアプリが起こす＝ログイン中の画面のセッションで動くので窓に届く（SSH の命令は Session 0 で届かない）。中継に合言葉が無い（LAPS_RELAY_TOKEN が空）間は LAN から誰でも呼べるので、要らない機械ではここで切る。 | `laps/remotectl.py:528` | 1 |
 | `LAPS_LISTEN` | （未設定＝載せる） | `0` で oc 中核の Listen 道具（音声ファイルの台詞を whisper.cpp で文字にする）を棚から外す。Windows / Linux の x64 以外では最初から載らない。 | `laps/oc/listen.py:99` | 1 |
 | `LAPS_LISTEN_DIR` | （未設定＝`~/.laps/listen`・旧い `~/.blackwall` が在ればその中・Windows のアプリは `<データ根>\listen` を渡す） | Listen が whisper.cpp の本体とモデル（初回に取得・sha256 照合）を置く場所。 | `laps/oc/listen.py:107` | 1 |
-| `LAPS_LIVE` | 1 | `0` で、走行中の事象の写し（`sessions/<id>/live.ndjson`）と受け箱（`inbox.ndjson`）を作らない＝スマホの「追う画面」からその走行を見られず、割り込み・中止・答えも受けない（2026-10-10・画面のリンク）。 | `laps/engine/server.py:512` | 1 |
+| `LAPS_LIVE` | 1 | `0` で、走行中の事象の写し（`sessions/<id>/live.ndjson`）と受け箱（`inbox.ndjson`）を作らない＝スマホの「追う画面」からその走行を見られず、割り込み・中止・答えも受けない（2026-10-10・画面のリンク）。 | `laps/engine/server.py:513` | 1 |
 | `LAPS_DESKTOP_DIR` | （未設定＝`~/.laps/desktop`・旧い `~/.blackwall` が在ればその中・Windows のアプリは `<データ根>\desktop` を渡す） | Desktop の補助プログラム（csc で組み立てる）を置く場所。 | `laps/oc/desktop.py:112` | 1 |
 | `LAPS_BROWSER_INDICATOR` | （未設定＝出す） | `0` で Browser の操作中の表示（ページの縁の光・カーソル・右下の「L.A.P.S が操作中」と止めるボタン）を出さない（2026-11-18）。 | `laps/oc/browsercdp.py:1036` | 1 |
 | `LAPS_CHROME_ASK_SITES` | （未設定＝聞く） | `0` でふだんの Chrome（拡張機能の線）で初めてのサイトを開く前に許可を聞かない（2026-11-18）。 | `laps/oc/chromebridge.py:311` | 1 |
@@ -157,7 +157,7 @@
 | `LAPS_VISION_MAX_PIXELS` | 802816 | Desktop と Browser の look の写真を、モデルに見せる前にこの画素数まで縮める（推論機の画像の読み手は 1 枚 1,024 トークンまで＝28×28 画素ずつ）。縮めたら何 % で見ているかを添える（2026-11-15・labeye の info）。 | `laps/oc/lookaid.py:40` |
 | `LAPS_LOOK_GRID` | 1 | `0` で look の写真に 0〜1000 の目盛り（100 ごとの破線と数字）を重ねない（2026-11-15・labeye の grid）。 | `laps/oc/lookaid.py:47` |
 | `LAPS_LOOK_SNAP` | 1 | `0` で Browser の x・y の点を近くの枠（16 画素以内）の中心へ寄せない（2026-11-15・labeye の snap）。 | `laps/oc/browsercdp.py:1238` |
-| `LAPS_STALE_GUARD` | 1 | 最後に Read・Write・Edit した後でディスクの上で変わったファイル（mtime か大きさが違う）を Write で上書きしない。コマンド・背景の仕事・人が書き換えた中身を、古い記憶で消すのを止める（2026-11-07 オーナー「Blackwall に Qwen Code の良い部分を導入して」・Qwen Code の FileReadCache と priorReadEnforcement に倣う）。読み直せば通る。Edit は今の中身に当てるので見ない。`0` で切る。 | `laps/engine/tools/files.py:211` | 1 |
+| `LAPS_STALE_GUARD` | 1 | 最後に Read・Write・Edit した後でディスクの上で変わったファイル（mtime か大きさが違う）を Write で上書きしない。コマンド・背景の仕事・人が書き換えた中身を、古い記憶で消すのを止める（2026-11-07 オーナー「Blackwall に Qwen Code の良い部分を導入して」・Qwen Code の FileReadCache と priorReadEnforcement に倣う）。読み直せば通る。Edit は今の中身に当てるので見ない。`0` で切る。 | `laps/engine/tools/files.py:212` | 1 |
 | `LAPS_SKILLS_SH_URL` | https://skills.sh | 外のスキルの検索の宛先（`/api/search?q=`）。 | `laps/oc/skilltool.py:64` | 1 |
 | `LAPS_TOOL_HINTS` | 1 | `0` で道具の案内（依頼の文と照らして合いそうな skill・道具を 1〜3 件、依頼の発言の写しに添える・推論機は呼ばない）を止める。 | `laps/oc/toolhints.py:130` | 1 |
 | `LAPS_READING_NOTES` | 1 | `0` で依頼の読み方の注記（短い続きの発言・「どんな…化調べて」の変換違い・作業場に無い名前とよく似た実在の名前）を止める。推論機は呼ばず、依頼の発言の写しにだけ付ける。 | `laps/oc/reading.py:41` | 1 |
@@ -171,7 +171,7 @@
 | `LAPS_AUTO_BG_SEC` | 30 | oc で、前で走らせた Bash がこの秒数を超えたら、止めずに背景の仕事（J1・J2…）として続け、モデルには先に「続いている」と返す。その間モデルは別の作業や利用者への返事ができ、結果は終わった後の道具の結果の末尾に添える（BashOutput(pid="J1", wait=…) で待つ・kill=true で止める）。走っている仕事の一覧を毎回添え、同じ命令の二重起動を止め、残したまま Done を呼んだら 1 回確かめ、走行の終わりに止める。子（Explore）の中では使わない。強制の割り込みは前の 1 歩だけを止め、背景の仕事は続ける（2026-10-18 オーナー「プログラム実行中とかの間にも応答したりできる…ローカル LLM 向けに」）。`0` で切る。数え: `auto_bg`・`auto_bg_delivered`・`auto_bg_dup_blocked`・`auto_bg_done_nudge`・`jobs_stopped_at_end`・`preempt_kept_jobs`。 | `laps/engine/tools/shell.py:753` | 1 |
 | `LAPS_EXPLORE_FIRST` | 0 | ★2026-11-09 から既定は切る（オーナー「このエージェントがタスク前に動くこと自体いらないかも」）。`1` で、会話の最初の依頼のとき、最初の手番の前にハーネスが子（Explore）を 1 回走らせ（手番 8 まで）、その結果を「親が Explore を呼んで返ってきた結果」の組として会話に入れる（2026-10-18 オーナー「子を最初から使わせる仕組みを導入してください」・渡しても呼ばなかったため）。子が「見る物が無い」と答えた・失敗した・作業フォルダが空のときは入れない。`every` で依頼ごと。数え: `explore_first:ran`・`explore_first:nothing`・`explore_first:failed`・`explore_first:empty_folder`・`explore_first_sec`。 | `laps/oc/explore.py:170` | 1 |
 | `LAPS_EXPLORE_FIRST_SECONDS` | 45 | 最初の下見の子（`LAPS_EXPLORE_FIRST`）の持ち時間（秒）。過ぎたら子は道具を使わずに、それまでに分かったことをまとめて終える（手番の上限で止めるときと同じ最後の手番）。`0` で上限なし（手番 8 までだけ）。2026-10-22 Terminal-Bench の診断の走行で、制限 360 秒の課題で下見が 155 秒・126 秒を使い（子が課題そのものを解き始めた）、どちらも時間切れで落ちた。数え `deadline_hit`（子の側）。 | `laps/oc/explore.py:145` | 1 |
-| `LAPS_MODE` | general | 作業のモード（oc/modes）。`general`＝今までどおり全部／`development`＝開発（Monitor・Serve を足し、解析の節を外す）／`modeling`＝3D モデリング（Monitor・App を足し、3D の節を入れ、解析の節を外す）／`analysis`＝解析（★枠だけ・既定は general と同じ）。渡す道具と前置きの節が変わる。★外した道具は消えない（`Tools` を通して呼べる）。走行の要求の `mode`・設定の `mode` でも選べる。★2026-10-19 アプリの Mode の札は外した（オーナー「モードはモデル自身に考えさせましょう。こっちで制御を入れると意図しない動作をしそう」）＝既定の general で全部渡し、何を使うかはモデルが選ぶ。2026-10-15 オーナー「機能を詰め込みすぎるとあれなので、分類しましょうか。解析モード(analysis)・開発モード(development)・3D モデリングモード(Modeling)でそれぞれ作業に特化させる形で」。 | `laps/engine/server.py:141` | 1 |
+| `LAPS_MODE` | general | 作業のモード（oc/modes）。`general`＝今までどおり全部／`development`＝開発（Monitor・Serve を足し、解析の節を外す）／`modeling`＝3D モデリング（Monitor・App を足し、3D の節を入れ、解析の節を外す）／`analysis`＝解析（★枠だけ・既定は general と同じ）。渡す道具と前置きの節が変わる。★外した道具は消えない（`Tools` を通して呼べる）。走行の要求の `mode`・設定の `mode` でも選べる。★2026-10-19 アプリの Mode の札は外した（オーナー「モードはモデル自身に考えさせましょう。こっちで制御を入れると意図しない動作をしそう」）＝既定の general で全部渡し、何を使うかはモデルが選ぶ。2026-10-15 オーナー「機能を詰め込みすぎるとあれなので、分類しましょうか。解析モード(analysis)・開発モード(development)・3D モデリングモード(Modeling)でそれぞれ作業に特化させる形で」。 | `laps/engine/server.py:142` | 1 |
 | `LAPS_MODE_<名前>_TOOLS` | （無し） | そのモードで渡す道具をカンマで並べて上書きする（例 `LAPS_MODE_ANALYSIS_TOOLS=Bash,Read,Grep,Glob,Umbra,Lab,Skill,TodoWrite`）。枠だけの `analysis` を絞るのに使う。空・書き損じで 0 本になったら絞らない（走行を止めない）。 | `laps/oc/modes.py:74` | 1 |
 | `LAPS_PROMPT_BASE` | merged | 前置きの本文と道具の説明（Bash・Read・Write・Edit・Glob・Grep）の形。`merged`＝opencode の本文と指図を土台に Blackwall で足した物（確かめ方・既成の道具を先に探す・帳面・解析の作法・言語・OS ごとの道具の例・棚と 作業用のコンテナ）を混ぜた形。ぶつかる所は「1 つのファイルの読み書き・編集は専用の道具、多数のファイルや形式をまとめて扱う既成の道具は Bash で可」にまとめた。`opencode`＝0.1.503 より前の文面そのまま、`blackwall`＝0.1.503〜0.1.507 の文面。2026-10-15 オーナー「挙動がおかしいです。一旦 Opencode 由来のものをサブとして戻します」「Opencode ベースで Blackwall も混ぜる感じでいいです」。 | `laps/oc/promptbase.py:28` | 1 |
 | `LAPS_PROMPT_PROGRESS` | 1 | `0` で推論機に読み込みの進み具合（llama.cpp `return_progress`）を送らせない。送らせると、読み込みの間も心拍に「読み込み 34%（…・残り約 2 分）」が載る。 | `laps/backend.py:204` | 1 |
@@ -180,7 +180,7 @@
 | `LAPS_HOST_GUARD` | 1 | `0` で、メモリ切れの見張りを切る（oc/hostload の pressure・engine/tools/shell の Jobs.host_note と bash の入口）。背景の仕事が動いている間に空きメモリが max(1GiB, 5%) を割るか Windows のコミットの残りが 4% を割ると、待ち（走行を閉じずに待つ所・BashOutput の wait）を切り上げてモデルへ知らせ（大きいプログラムの上位・自分の背景の仕事・止め方）、危ない間は新しい背景の仕事（run_in_background・stdin・サーバ）を断る（前で走る命令と見るだけの命令は通して警告を添える・自動では止めない）。抜けるのは 8%・1.5GiB・コミット 7%。`LAPS_HOSTLOAD=0` でも切れる。2026-12-01（11-30 夜、背景の仕事がオーナーの機械のメモリを使い切り再起動になった）。 | `laps/oc/hostload.py:223` | 1 |
 | `LAPS_SCRATCH_TIDY` | 1 | `0` で、走行の終わりに「この走行で作業場の直下に新しく作った試しの台本（名前が check_・debug_・..._v2 などの形の .py・.ps1・.js など）」を `_scratch` へ移すのを切る。最後の答えで名前を挙げた物・前からある物は動かさない。同じ名前があれば上書きせず別名。2026-10-13 オーナー「任せます」（直下に置いたその場の一言に、Gemma が 5 回とも従わなかった）。 | `laps/engine/finish.py:478` | 1 |
 | `LAPS_EXPLORE` | 1 | `0` で、調べ物を任せる子エージェントの道具 `Explore` を外す。★2026-10-18 からローカルの小さいモデル向けに作り変えて既定で入れる（オーナー「ローカル LLM なので ClaudeCode と全く同じ仕組みにするとよくないことになりそうなので合わせて作ってみて」）: 子への頼みにハーネスが利用者の元の依頼と親がもう読んだファイルを添える／子は ANSWER・EVIDENCE（path:line と引用）・NOT FOUND の形で答え、ハーネスが引用を実ファイルと突き合わせて ✓ / ✗ を付ける／子は 12 手番まで・読む・探す・見るだけの道具（Read・Glob・Grep・Bash・BashOutput・WebSearch・WebFetch・Umbra・Lab）・答えは 4,000 字まで・入れ子にしない。旧（10-15）は既定で切っていた（当時は推論機の枠が文脈の置き場を共有していた）。数え: `explore_calls`・`explore_child_tools`・`explore_chars`・`explore_evidence_ok`・`explore_evidence_bad`。 | `laps/oc/explore.py:126` | 1 |
-| `LAPS_TOOL_OUTPUT_ADAPT` | 1 | `0` で、道具の出力の上限を会話の長さで下げるのを切る（常に `LAPS_TOOL_OUTPUT_KB`）。推論機が読んだ量が 3 万トークン以上で 10KB・5 万以上で 8KB（全文はファイルに残る）。2026-10-13 オーナー「長時間の作業にも耐えられるような設計に」（108 分の走行で読み込み待ちが 41 分・上限いっぱいの結果 1 つで 37〜84 秒）。 | `laps/engine/tools/__init__.py:112` | 1 |
+| `LAPS_TOOL_OUTPUT_ADAPT` | 1 | `0` で、道具の出力の上限を会話の長さで下げるのを切る（常に `LAPS_TOOL_OUTPUT_KB`）。推論機が読んだ量が 3 万トークン以上で 10KB・5 万以上で 8KB（全文はファイルに残る）。2026-10-13 オーナー「長時間の作業にも耐えられるような設計に」（108 分の走行で読み込み待ちが 41 分・上限いっぱいの結果 1 つで 37〜84 秒）。 | `laps/engine/tools/__init__.py:116` | 1 |
 | `LAPS_THINK_HEDGE` | 15 | 新しい中核で、思考の直近 40 文のうち迷いの書き出し（しかし・または・おそらく・However・Maybe など）がこの数に達したら思考を切って「道具で確かめるか、決めて動く」と伝える。`0` で切る（2026-10-31 オーナー「しかし、おそらくと言ってずっと考えている」）。 | `laps/engine/llm.py:387` | 1 |
 | `LAPS_THINK_CEILING_CHARS` | 12000 | Gemma・GLM・Qwen の MoE（2026-10-14〜・Qwen3.6-35B-A3B）で、1 手番の思考がこの字数を超えたら区切って、行動するよう一言促す（これらの系統は推論機の思考の予算で手番ごとに打ち切らないため）。普段の思考には触らない高さ（661 手番: 中央値 742 字・上位 1% 10,312 字・超えたのは 0.6%）。`0` で切る。2026-10-13 オーナー「任せます」（本文を出さずに思考が 1.9 万字まで伸びた手番があった）。 | `laps/backend.py:177` | 1 |
 | `LAPS_REPEAT_PENALTY` | 1.0 | 反復ペナルティの上書き。`repetition_penalty`（HF/vLLM の綴り）と `repeat_penalty`（llama.cpp の綴り）の**両方**で送る。2026-09-09 まで前者しか送っておらず、llama.cpp はそれを黙って捨てるため実効値は既定 1.0 のままだった（実測: `/slots`）。 | `laps/backend.py:519` | 1 |
@@ -201,9 +201,9 @@
 | `LAPS_MIN_P` | 0.0 | サンプリング min_p の上書き（llama.cpp の既定 0.05 を使わず、Qwen3.8 の推奨 0）。 | `laps/backend.py:525` | 1 |
 | `LAPS_PRESENCE_PENALTY` | 0.0（思考 on）／1.5（off） | presence_penalty の上書き（Qwen3.8 の推奨・思考の有無で分ける）。 | `laps/backend.py:526` | 1 |
 | `LAPS_REASONING_EFFORT` | low | 思考の深さ（Qwen3.8 の書式の `reasoning_effort`: xhigh / medium / low）。思考 on のときだけ送る。★P40 では生成が 10〜15 tok/s。書式の既定 xhigh は 1 手が何分にもなり、medium は何も足さない（モデル素のまま・実測 1 手番 713 tok・85 手番 102 分）ので既定は low。 | `laps/backend.py:184` | 1 |
-| `LAPS_OC_SKILLS` | 1 | oc の Skill 道具（同梱・利用者・作業場の SKILL.md を要るときに読み込む）を載せるか。"0" で外す。 | `laps/engine/tools/__init__.py:214` | 1 |
-| `LAPS_TOOLS_DIR` | ~/.laps/tools・旧い ~/.blackwall が在ればその中（Windows のアプリは `<データ根>\tools` を渡す） | 道具の置き場。中の実行ファイルのある所（深さ 3 まで）を Bash の子プロセスの PATH の先頭に足す（oc）。 | `laps/engine/tools/files.py:660` | 1 |
-| `LAPS_TOOL_OUTPUT_KB` | 16 | oc の道具（Bash・Read・Grep・WebFetch）がモデルに渡す出力の上限 KB（4〜1024）。超えた分は全文をファイルに残し、Bash は先頭 1/4 と末尾を渡す。★P40 の読み込みは毎秒 100〜120 トークン＝50KB（旧値）近い出力は考え始めるまで 2〜2.5 分かかっていた。 | `laps/engine/tools/__init__.py:108` | 1 |
+| `LAPS_OC_SKILLS` | 1 | oc の Skill 道具（同梱・利用者・作業場の SKILL.md を要るときに読み込む）を載せるか。"0" で外す。 | `laps/engine/tools/__init__.py:218` | 1 |
+| `LAPS_TOOLS_DIR` | ~/.laps/tools・旧い ~/.blackwall が在ればその中（Windows のアプリは `<データ根>\tools` を渡す） | 道具の置き場。中の実行ファイルのある所（深さ 3 まで）を Bash の子プロセスの PATH の先頭に足す（oc）。 | `laps/engine/tools/files.py:747` | 1 |
+| `LAPS_TOOL_OUTPUT_KB` | 16 | oc の道具（Bash・Read・Grep・WebFetch）がモデルに渡す出力の上限 KB（4〜1024）。超えた分は全文をファイルに残し、Bash は先頭 1/4 と末尾を渡す。★P40 の読み込みは毎秒 100〜120 トークン＝50KB（旧値）近い出力は考え始めるまで 2〜2.5 分かかっていた。 | `laps/engine/tools/__init__.py:112` | 1 |
 | `LAPS_RECORD` | 未設定（off） | 端末版の録画向け表示（--record / --demo）。カード表示＋波を止め、状態行は 10 秒に 1 回だけ描き直す（asciinema の --idle-time-limit で待ち時間を詰められる）。 | `laps/term/render.py:190` | 1 |
 | `LAPS_PRIVACY` | 未設定（off） | 端末版の伏せ表示（--privacy / --demo）。IP・ホームのパス・ユーザー名・ホスト名を伏せ字にする（例示用の予約 IP と 127.* は残す）。 | `laps/term/render.py:194` | 1 |
 | `LAPS_TUI_STYLE` | 未設定（行の形） | `card` で端末版をカード表示（--card）＝Blackwall の意匠（起動の大きな銘・暗い赤の枠と区切り線・種類の札・答えの前の銘）。銘は 77 桁未満では 1 行に落とす。★罫線と `█` は曖昧幅の字なので、曖昧幅を 2 桁にしている端末では枠と銘が崩れる。 | `laps/term/render.py:198` | 1 |
@@ -217,8 +217,8 @@
 | `LAPS_BWTOOL` | 1 | モデルが書くスクリプトの中から Blackwall の道具を呼ぶ口 `bwtool`（laps/cli_bwtool.py・oc/bwtool.py）。走行の始めに道具の置き場の `blackwall/` に起動の台本（`bwtool`・Windows は `bwtool.cmd`）を置き、前置きに一行足す。呼べるのは WebSearch・WebFetch・Umbra・Read・Listen・Doc・Construct・Api・Lab（シェルで代わりがきかない物）。readonly では読むだけの道具だけ。呼んだ記録は `~/.blackwall/bwtool.jsonl`、Bash の後に数えて画面に出す（数え `bwtool:<道具>`）。`0` で切る（台本を置かず前置きにも書かない）。2026-10-23 オーナー「ツールをモデルがスクリプトを書く際にそこに組み込めるように」。 | `laps/oc/bwtool.py:44` | 1 |
 | `LAPS_BWTOOL_TAG` | （走行の始めに作る） | `bwtool` の呼んだ記録に付ける、この走行（のプロセス）の印。走行の始めに無ければ `<pid>-<乱数>` を作って環境に置き、Bash の子が受け継ぐ。Bash の後の数えは、印が同じ記録だけを数える（同じ機械で同時に走る別の会話の呼び出しを混ぜない）。人が設定する物ではない。2026-10-25 敵対レビュー。 | `laps/oc/bwtool.py:65` | 1 |
 | `LAPS_TIME_LIMIT_SECONDS` | 0 | 呼び出し側が知っているこの走行の締め（秒）。0 で無し（アプリ・TUI は渡さない）。渡すと、依頼の写しに「持ち時間 N 秒・それまでに書いた物だけが数えられる」を一行付け、半分と 8 割を過ぎた最初の道具の結果に残りの秒を 1 回ずつ足す。止めはしない（`LAPS_MAX_SECONDS` は進んでいる間は延びる柔らかい予算で、締めではない）。2026-10-22 Terminal-Bench の診断の再走行で、chess・pdp11・raman・polyglot が依頼のファイルを書かないまま時間切れで落ちた。数え `time_note_50`・`time_note_80`。★2026-10-23: 900 秒未満を渡すと最初の下見（`LAPS_EXPLORE_FIRST`）をしない（45 秒の上限でも まとめの手番を足すと 60〜90 秒かかり、制限 360 秒の課題の 2 割を使っていた・数え `explore_first:short_limit`）。 | `laps/engine/aids.py:136` | 1 |
-| `LAPS_MAX_SECONDS` | **3600**（oc は 7200） | 1 走行の壁時計時間の上限（秒）。0 以下で無制限。★アプリは設定 max_seconds（既定 0＝無制限）を毎回渡す。oc の既定は 2026-10-06 に 7200。 | `laps/engine/server.py:612` | 1 |
-| `LAPS_MAX_TOOL_CALLS` | **400** | 1 走行で許す道具呼び出し回数の上限。0 以下で無制限。 | `laps/engine/server.py:613` | 1 |
+| `LAPS_MAX_SECONDS` | **3600**（oc は 7200） | 1 走行の壁時計時間の上限（秒）。0 以下で無制限。★アプリは設定 max_seconds（既定 0＝無制限）を毎回渡す。oc の既定は 2026-10-06 に 7200。 | `laps/engine/server.py:614` | 1 |
+| `LAPS_MAX_TOOL_CALLS` | **400** | 1 走行で許す道具呼び出し回数の上限。0 以下で無制限。 | `laps/engine/server.py:615` | 1 |
 | `LAPS_SESSION_ID` | (未設定) | TodoWrite/Task 系の道具が読む「いまのセッション」。未設定だと`no active session` を正直に返す（一部の道具はこれが揃っていなかった不具合の教訓あり）。 | `laps/tools/task_mgmt.py:37` | 3 |
 
 ## 道具（laps/tools/**）
@@ -242,7 +242,7 @@
 | `LAPS_READ_SQLITE` | 1 | Read が SQLite を開いたら、断らずに表・列・行数を読み取り専用で返す（開けなければ従来の案内）。 | `laps/tools/read.py:750` | 1 |
 | `LAPS_PATHFIX` | 1 | 実在しないパスを、見た目が同じで文字だけ違う（全角空白・全角英数など）実在のパスに直す（Read/Edit/Write/Grep/Glob/Bash・候補が 1 つのときだけ）。 | `laps/tools/pathfix.py:38` | 1 |
 | `LAPS_READ_IMAGE_MAX_B64` | (実装既定値) | 画像を base64 埋め込みする上限サイズ。multimodal バックエンド接続時に緩める用途。`0` で埋め込み禁止。 | `laps/tools/read.py:189` | 1 |
-| `LAPS_WALK_SECS` | 10 | **歩く道具の持ち時間（秒）。`0` 以下で無制限。** Glob の走査と、Read の「近いもの」「同名の別ファイル」探しが見る。★2026-09-06 owner 実機 P0（`D:\Blackwall` で道具が `(running)` のまま戻らない）の対策。件数の上限は**一致した数**しか数えないので、`**/*.exe` のように一致が 0 件のまま木を歩き続ける形では一度も発火しない。Grep は自前で `LAPS_GREP_TIMEOUT` を持っているのでこれを見ない。 | `laps/engine/tools/files.py:623` | 1 |
+| `LAPS_WALK_SECS` | 10 | **歩く道具の持ち時間（秒）。`0` 以下で無制限。** Glob の走査と、Read の「近いもの」「同名の別ファイル」探しが見る。★2026-09-06 owner 実機 P0（`D:\Blackwall` で道具が `(running)` のまま戻らない）の対策。件数の上限は**一致した数**しか数えないので、`**/*.exe` のように一致が 0 件のまま木を歩き続ける形では一度も発火しない。Grep は自前で `LAPS_GREP_TIMEOUT` を持っているのでこれを見ない。 | `laps/engine/tools/files.py:710` | 1 |
 | `LAPS_SEARCH_BACKEND` | ddg | WebSearch のバックエンド選択。 | `laps/tools/websearch.py:158` | 1 |
 | `LAPS_SHELL` | (未設定→bash があれば bash) | Bash 道具が実際に呼ぶシェルの明示指定。 | `laps/tools/bash.py:741` | 2 |
 | `LAPS_SYSSTATE` | 1 | focused ツールセットに SystemState を含めるか（既定 ON・A/B 測定用）。 | `laps/tools/__init__.py:358` | 1 |
@@ -301,7 +301,7 @@
 | `LAPS_REMOTE` | （未設定＝名乗る） | `0` で、この機械を中継に名乗らせない（remotehost がすぐ終わる・Windows のアプリも起こさない）。設定 `remote_control = false` と同じ。 | `laps/remotehost.py:458` | 1 |
 | `LAPS_REMOTE_ATTACH` | （空） | 既にあるゲートウェイ（例 http://127.0.0.1:18400）をそのまま中継に名乗らせる。空なら remotehost が自分の中に 127.0.0.1 だけのゲートウェイを立てる。 | `laps/remotehost.py:462` | 1 |
 | `LAPS_REMOTE_KIND` | windows／linux | 機械の一覧に出す種類（windows・linux・gateway）。 | `laps/relayauth.py:334` | 1 |
-| `LAPS_RUN_VIA` | （なし） | この本体を起こした側（アプリは `app`・ゲートウェイは `gateway`）。走行の記録と会話の目録に載り、同じ機械のアプリがスマホから直接走った会話を見分けて実況で追う。利用者が設定する物ではない。 | `laps/engine/server.py:593` | 1 |
+| `LAPS_RUN_VIA` | （なし） | この本体を起こした側（アプリは `app`・ゲートウェイは `gateway`）。走行の記録と会話の目録に載り、同じ機械のアプリがスマホから直接走った会話を見分けて実況で追う。利用者が設定する物ではない。 | `laps/engine/server.py:594` | 1 |
 | `LAPS_REMOTE_MAX` | 4 | スマホから同時に走らせる本体（serve）の数の上限（この機械の中のゲートウェイ）。 | `laps/remotehost.py:192` | 1 |
 | `LAPS_REMOTE_WORKSPACE` | （空） | スマホからの走行の作業フォルダ（LAPS_REMOTE_WSFILE が無いとき・remotehost）。機械の操作の線（remotectl）の添付の置き場も、これがあれば機械の今のフォルダとして使う。 | `laps/remotectl.py:202` | 1 |
 | `LAPS_REMOTE_WSFILE` | （Windows のアプリ: <データ根>\\workspace.json） | スマホからの走行の作業フォルダを、この JSON の `current` から走行ごとに読み直す。無ければ LAPS_REMOTE_WORKSPACE・LAPS_WORKSPACE・ホーム。 | `laps/remotectl.py:202` | 1 |
@@ -309,11 +309,11 @@
 | `LAPS_APP_VERSION` | （Windows のアプリが渡す） | remotehost が中継の機械一覧に出す版。同梱の Python では本体の版が取れない（0.0.0+dev になった）ので、アプリが自分の版を渡す。 | `laps/gateway.py:100` | 1 |
 | `LAPS_INSTALL_PYRUNTIME` | （Windows のアプリが渡す） | 整合性の確認（laps/integrity.py）で、インストール先の同梱 Python の置き場。動かしている写しと別なら両方を照合値（INTEGRITY.json）と突き合わせ、「直す」では写しの壊れたファイルだけをここから写し直す。 | `laps/integrity.py:85` | 1 |
 | `LAPS_GATEWAY_WORKSPACE` | /root/bw-mobile | ゲートウェイ経由の既定 workspace。 | `laps/gateway.py:876` | 1 |
-| `LAPS_HEARTBEAT_SECS` | 15 | serve の心拍（生存通知）間隔秒。 | `laps/engine/server.py:736` | 1 |
+| `LAPS_HEARTBEAT_SECS` | 15 | serve の心拍（生存通知）間隔秒。 | `laps/engine/server.py:739` | 1 |
 | `LAPS_TOKEN_COALESCE_CHARS` | 400（0 で無効） | 長走行で events.jsonl が肥大しないよう token 事象の**記録**を N 文字ごとに間引く（画面と gateway 生中継はチャンクのまま） | `laps/engine/session.py:75` | 1 |
 | `LAPS_SERVE_MAX_RESULT` | (実装既定値) | serve の JSONL に載せる 1 件あたりの結果本文の上限文字数。 | `laps/engine/loop.py:37` | 1 |
-| `LAPS_SERVE_WORKSPACE_ROOT` | (空=制限なし) | serve が接続元から受け取る workspace 指定を、このディレクトリ配下に強制する。workspace = policy の封じ込め境界そのものなので、自由選択を許すと workspace モードの意味が消える、という理由つき。 | `laps/engine/server.py:136` | 1 |
-| `LAPS_TOOLSET` | full | 登録する道具の集合。`focused` で6本＋opt-in（SystemState 既定込み）に絞る。gateway/serve 双方の既定は `full`。 | `laps/engine/server.py:126` | 5 |
+| `LAPS_SERVE_WORKSPACE_ROOT` | (空=制限なし) | serve が接続元から受け取る workspace 指定を、このディレクトリ配下に強制する。workspace = policy の封じ込め境界そのものなので、自由選択を許すと workspace モードの意味が消える、という理由つき。 | `laps/engine/server.py:137` | 1 |
+| `LAPS_TOOLSET` | full | 登録する道具の集合。`focused` で6本＋opt-in（SystemState 既定込み）に絞る。gateway/serve 双方の既定は `full`。 | `laps/engine/server.py:127` | 5 |
 | `LAPS_APPLYDIFF` | 未設定（既定で ApplyDiff を full 道具表から除外） | `1` で ApplyDiff を道具として復元（生涯1回・Edit の失敗経路の翻訳器としては常に生きている・測定用の逃げ道） | `laps/tools/__init__.py:371` | 1 |
 | `LAPS_TASK_TOOLS` | 0 | 1 で TaskCreate/TaskUpdate/TaskList/TaskGet を TodoWrite と並べて出す（既定は TodoWrite だけ＝ハーネスが読む帳簿に一本化）。 | `laps/tools/__init__.py:376` | 1 |
 
@@ -338,7 +338,7 @@
 | `LAPS_REPOMAP` | 1 | system prompt に軽量リポジトリマップを含めるか。作業場所が変わっても控えを持たない設計なので毎回作り直す。 | `laps/oc/prompt.py:453` | 1 |
 | `LAPS_SANDBOX` | (未設定→自動検出) | サンドボックスモードの明示指定（`sandbox.py`）。 | `laps/sandbox.py:52` | 1 |
 | `LAPS_CHECKPOINT_MAX_EXCLUDED_FILES` | (統合で判明・要記述) | (統合で判明・要記述) | `laps/checkpoint.py:150` | 1 |
-| `LAPS_STALL_DUMP_SECS` | 90 | 走行中に事象が出ない沈黙が N 秒続いたら、serve が全スレッドのスタックを stderr（sidecar.log）と LAPS_HOME/stall-*.txt に自分で書く（1 走行 1 回）。実機の「CPU 0・通信 0 の沈黙」の待ち先を次の再発で読むため。 | `laps/engine/server.py:737` | 1 |
+| `LAPS_STALL_DUMP_SECS` | 90 | 走行中に事象が出ない沈黙が N 秒続いたら、serve が全スレッドのスタックを stderr（sidecar.log）と LAPS_HOME/stall-*.txt に自分で書く（1 走行 1 回）。実機の「CPU 0・通信 0 の沈黙」の待ち先を次の再発で読むため。 | `laps/engine/server.py:740` | 1 |
 | `LAPS_PROCRUN_MAX_BYTES` | 8388608 | procrun.run（固まらない subprocess）が一時ファイルから読み戻す stdout/stderr の上限バイト。Windows の読取スレッド join で永久停止した git check-ignore の再発防止で導入。 | `laps/procrun.py:26` | 1 |
 | `LAPS_BASH_TIMEOUT_WIN` | 60 | Windows での Bash 道具の既定 timeout（秒）。Linux は 120 のまま。実機で `dir /s` 等が 120 秒まで沈黙して「止まった」に見えたため短縮。 | `laps/tools/bash.py:4174` | 1 |
 | `LAPS_GATEWAY_TELEMETRY_URL` | (空＝送らない) | gateway 経由（Web/Android）の走行を実機と同じ形の record として POST する先。空文字で送らない。Windows 版の Send log と同じ可視性を Web 経路にも持たせるため。 | `laps/gateway_record.py:28` | 1 |

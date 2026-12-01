@@ -493,8 +493,13 @@ def _実物を集める():
     #   ここに当たるのは誤爆ではなく設計どおり＝この一覧に載せるのが正しい扱い。
     #   ★2026-10-18 追加: 秘密を見張る仕組みの試験 3 本（鍵らしい値・DB_PASSWORD=・秘密鍵の頭を**わざと**作り、
     #   伏せる・止める・読まないことを確かめる）。値は作り話（本物ではない）。
+    #   ★2026-12-01 追加: 秘密を扱う仕組みの試験 7 本（伏せて読み直す・覚え書き・外の検索に秘密を送らない・アカウントの
+    #   パスワードの入れ替え・作業場の .env など）。値は作り話（「0123」「abcd」の並び・redact.py の本物と一致しないことを確かめた）。
     除外 = {"redact.py", "test_redact.py", "test_remote_read_e2e.py", "test_redact_cred_siblings.py",
-            "test_dev_harness_20261017.py", "test_memory_audit_20261016.py", "test_oc_tools_audit_20261016.py"}
+            "test_dev_harness_20261017.py", "test_memory_audit_20261016.py", "test_oc_tools_audit_20261016.py",
+            "test_construct_20261020.py", "test_engine_aids_20261030.py", "test_redact_reread_20261114.py",
+            "test_relay_auth_20261031.py", "test_remember_20261030.py", "test_skills_outside_20261106.py",
+            "test_tools_review_20261116.py"}
     return [f for f in files if f.name not in 除外]
 
 

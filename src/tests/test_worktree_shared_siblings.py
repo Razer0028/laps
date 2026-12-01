@@ -86,10 +86,10 @@ ALLOWLIST: dict[str, list[int]] = {
     "bench/replay_kill_gates.py": [27],  # 第4回c 統合で増えた（wt/ farm 経由で live を読む）
     "bench/replay_kill_scope.py": [29],  # 第4回c 統合で増えた（wt/ farm 経由で live を読む）
     "bench/replay_server_lifecycle.py": [33],  # 第4回c 統合で増えた（wt/ farm 経由で live を読む）
-    "laps/gateway.py": [59],
+    "laps/gateway.py": [62],
     # ★2026-10-18 追加（門が赤のまま増えていた分を確かめて載せた）:
-    "laps/oc/prompt.py": [180],  # ①`.parent.parent.parent`＝src/PROMPTS（前置きの本文。配った先は LAPS_PROMPT_DIR で指す）
-    "tests/conftest.py": [235],  # ①`.parents[2]`＝リポジトリの根（ラボの作業木かを scratch/ の有無で見る）
+    "laps/oc/prompt.py": [193],  # ①`.parent.parent.parent`＝src/PROMPTS（前置きの本文。配った先は LAPS_PROMPT_DIR で指す）
+    "tests/conftest.py": [252],  # ①`.parents[2]`＝リポジトリの根（ラボの作業木かを scratch/ の有無で見る）
     "tests/test_prompt_audit_20261016.py": [23],  # ①`.parents[2]`＝リポジトリの根（AGENTS.md 等を読む）
     "tests/test_serve_audit_20261016.py": [26],  # ①`.parents[2]`＝リポジトリの根（src/ を足す）
     "tests/test_deb_packaging.py": [18],
@@ -99,8 +99,8 @@ ALLOWLIST: dict[str, list[int]] = {
     "tests/test_release_git_state.py": [31],
     "tests/test_release_platform_parity.py": [24],
     "tests/test_release_route_gates.py": [38],
-    "tests/test_skill_injection.py": [20],  # ③絶対パス文字列（live scratch/vdirtest・2026-09-05 r4c 追加）
-    "tests/test_term_app.py": [748, 768],  # ③同上（fake-workspace 値。実読みではないが文字列としては同形）
+    "tests/test_skill_injection.py": [15],  # ③絶対パス文字列（live scratch/vdirtest・2026-09-05 r4c 追加）
+    "tests/test_term_app.py": [755],  # ③同上（fake-workspace 値。実読みではないが文字列としては同形）
     "tests/test_update_chain.py": [33],
     # ★2026-09-09: `bench/` を版管理下（src/bench）へ移したので、走査の視界に入った。
     #   5 本とも `/home/user/project/scratch/labbench/...` の**絶対パス直書き**で、
@@ -112,6 +112,13 @@ ALLOWLIST: dict[str, list[int]] = {
     "bench/adoption_report.py": [37],
     "bench/count_local_as_remote.py": [67],
     "bench/premise_report.py": [28],
+    # ★2026-12-01 追加（11 月に足された物・一覧への書き足し漏れで 11 月から落ちていた）:
+    "laps/engine/tools/misc.py": [189, 193],  # ①`.parents[2]`＝laps/（同梱のスキル laps/oc/skills・パッケージの中）
+    "laps/remotectl.py": [417],  # ②`.parent` の 3 連鎖（shots/ の親の親の親が会話の置き場かの判定・読むだけ）
+    "tests/test_checktool_dev_20261019.py": [122, 135],  # ③絶対パス文字列（cwd の値。実読みではない）
+    "tests/test_chrome_bridge_20261118.py": [25],  # ①`.parents[2]`＝リポの根（app/chrome-ext を読む）
+    "tests/test_paths_20261114.py": [255],  # ①同上（app/src-tauri/src/paths.rs を読む）
+    "tests/test_relay_auth_20261031.py": [746],  # ①同上（リポの根）
 }
 
 #: 統合予定だが**このチェックアウトにはまだ存在しないファイル**の事前承認

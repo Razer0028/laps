@@ -314,7 +314,9 @@ def apply_patch(text: str, ctx: Ctx, base: str = "") -> Result:
                 files._backup(ctx, path)
                 os.unlink(path)
             else:
+                before = None
                 if kind == "M":
+                    before = files._stamp(path)
                     files._backup(ctx, path)
                 os.makedirs(os.path.dirname(move or path) or ".", exist_ok=True)
                 if move:
@@ -325,6 +327,7 @@ def apply_patch(text: str, ctx: Ctx, base: str = "") -> Result:
                 target = move or path
                 ctx.read_files.add(target)
                 files.remember(ctx, target)
+                files.own_write(ctx, target, whole=kind == "A", before=before if target == path else None)   # 全文を書いた物と、全文を知っている物の直し
                 ctx.written.append(target)
                 if kind == "A":
                     ctx.created.append(target)

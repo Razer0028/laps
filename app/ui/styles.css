@@ -596,7 +596,8 @@ body.is-resizing iframe{ pointer-events:none; }      /* つまんでいる間に
 .bz__btn:hover{ color:var(--text); border-color:var(--line-2); }
 .bz__url{ flex:1; min-width:0; background:var(--bg); border:1px solid var(--line); border-radius:4px; color:var(--text);
   font:400 12px/1 var(--f-mono); padding:7px 8px; }
-.bz__url:focus{ outline:none; border-color:var(--line-2); }
+/* フォーカスは枠の色だけでは見分けにくい（11-28 監査）→ 入力欄と同じ --line-focus の 2px の輪 */
+.bz__url:focus{ outline:2px solid var(--line-focus); outline-offset:1px; border-color:var(--line-2); }
 .bz__host{ flex:1; min-height:0; position:relative; display:flex; }
 .bz__hint{ margin:auto; text-align:center; padding:var(--s4); }
 .bz__diag{ position:absolute; left:8px; right:8px; bottom:6px; margin:0; font-size:10px; line-height:1.4; color:var(--text-3);
@@ -2438,6 +2439,8 @@ body.is-busy .runbar__what, .tr__s.is-live, .sb__run .sb__t{
 .convo__row:has(.convo.is-active) .convo__more{ opacity:1; }
 .convo__row:hover .convo__tm, .convo__row:focus-within .convo__tm, .convo__row.is-menu .convo__tm,
 .convo__row:has(.convo.is-active) .convo__tm{ visibility:hidden; }
+/* 指で触る画面（なぞれない）では「⋯」を常に出す。出さないと一覧のメニューにたどり着けない（11-28 監査）。 */
+@media (hover:none){ .convo__more{ opacity:1; } .convo__tm{ visibility:hidden; } }
 .convo__more:hover, .convo__row.is-menu .convo__more{ background:var(--fill-2); color:var(--text); }
 .convo__more:focus-visible{ outline:2px solid var(--text); outline-offset:-2px; }
 .convo.is-unread .convo__t{ font-weight:600; }

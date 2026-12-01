@@ -79,6 +79,10 @@ class Ctx:
     read_files: set = field(default_factory=set)
     seen: dict = field(default_factory=dict)           # 読んだ・書いた時のファイルの指紋（mtime_ns, size）。上書きの前に変わっていないかを見る
     written: list = field(default_factory=list)        # 書いたファイル（順番どおり）
+    # 全文を自分で書いたファイルの指紋（Write・ApplyPatch の Add と、その後の自分の Edit）。会話の置き場に残し、次の依頼でも
+    #   書き直せるようにする（2026-12-01 走行の記録: 前の依頼で自分が書いた _scratch の台本を Write で断られ Read から 5 回）。
+    authored: dict = field(default_factory=dict)
+    prior: dict = field(default_factory=dict)          # 同じ会話の前の依頼までの authored（files.load_seen が読む）
     created: list = field(default_factory=list)        # 新しく作ったファイル
     ran: list = field(default_factory=list)            # 走らせた命令
     spawn: Callable[[str, str, str], str] | None = None   # 子エージェント（Task）

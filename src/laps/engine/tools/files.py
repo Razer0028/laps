@@ -4,6 +4,7 @@ from __future__ import annotations
 import difflib
 import errno
 import fnmatch
+import json
 import os
 import re
 import shutil
@@ -217,6 +218,71 @@ def _drifted(ctx: Ctx, path: str) -> bool:
         return _stamp(path) != old
     except OSError:
         return False
+
+
+SEEN_FILE = "authored-files.json"
+SEEN_MAX = 400
+
+
+def own_write(ctx: Ctx, path: str, whole: bool, before: tuple | None = None) -> None:
+    """自分が書いた直後に呼ぶ。全文を書いた（whole）か、全文を知っているファイル（前に全文を書いた）を直したときだけ指紋を残す。
+    部分読み・人のファイルへの Edit は残さない＝次の依頼で黙って上書きできるのは、中身を全部知っているファイルだけ。
+    直し（whole=False）は、直す前の指紋（before）が覚えている指紋と同じときだけ。違う＝間に誰かが変えた（全文はもう知らない）
+    ので覚えから外す（前の依頼の指紋も今と違うので、次の依頼の Write は Read からになる）。"""
+    if not whole:
+        known = ctx.authored.get(path, ctx.prior.get(path))
+        if known is None:
+            return
+        if before is None or before != known:
+            ctx.authored.pop(path, None)
+            return
+    try:
+        st = _stamp(path)
+    except OSError:
+        return
+    ctx.authored.pop(path, None)                 # 入れ直して新しい側へ（上限で落とすのは古い側）
+    ctx.authored[path] = st
+
+
+def load_seen(ctx: Ctx) -> None:
+    """同じ会話の前の依頼で全文を書いたファイルの指紋を戻す。読めない・壊れているときは空（走行は止めない）。"""
+    try:
+        data = json.loads((Path(ctx.root) / SEEN_FILE).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if not isinstance(data, dict):
+        return
+    for p, v in data.items():
+        if isinstance(p, str) and isinstance(v, list) and len(v) == 2 and all(isinstance(x, int) for x in v):
+            ctx.prior[p] = (v[0], v[1])
+
+
+def save_seen(ctx: Ctx) -> None:
+    """前の依頼までの分にこの依頼の分を重ねて残す（新しい SEEN_MAX 件）。依頼は 1 本ずつ走る（server の順番待ち）。"""
+    if not ctx.authored:
+        return
+    merged = {p: v for p, v in ctx.prior.items() if p not in ctx.authored}
+    merged.update(ctx.authored)
+    items = list(merged.items())[-SEEN_MAX:]
+    try:
+        write_atomic(str(Path(ctx.root) / SEEN_FILE), json.dumps({p: list(v) for p, v in items}, ensure_ascii=False).encode("utf-8"))
+    except OSError:
+        pass
+
+
+def _known_from_before(ctx: Ctx, path: str) -> str:
+    """この依頼では見ていないファイルを Write してよいか。"" なら通す。前の依頼で全文を書き、その後だれも変えていないときだけ。"""
+    old = ctx.prior.get(path)
+    if old is None:
+        return f"{path} already exists. Read it first, then Write again (or use Edit)."
+    try:
+        now = _stamp(path)
+    except OSError:
+        now = None
+    if now != old:
+        return (f"{path} changed on disk after you wrote it in an earlier request (a command, a background job or someone else "
+                "changed it), so it was not overwritten. Read it again, then Write.")
+    return ""
 
 
 def _note_change(ctx: Ctx, path: str) -> None:
@@ -457,7 +523,9 @@ def write(inp: dict, ctx: Ctx) -> Result:
     if existed and os.path.isdir(path):
         return fail(f"{path} is a directory", head=head)
     if existed and path not in ctx.read_files and path not in ctx.written:
-        return fail(f"{path} already exists. Read it first, then Write again (or use Edit).", head=head)
+        why = _known_from_before(ctx, path)
+        if why:
+            return fail(why, head=head)
     if existed and _drifted(ctx, path):
         return fail(f"{path} changed on disk after you last read or wrote it (a command, a background job or someone else "
                     "changed it), so it was not overwritten. Read it again, then Write.", head=head)
@@ -472,6 +540,7 @@ def write(inp: dict, ctx: Ctx) -> Result:
         return fail(f"could not write {path}: {e}", head=head)
     ctx.read_files.add(path)
     remember(ctx, path)
+    own_write(ctx, path, whole=True)
     ctx.written.append(path)
     if not existed:
         ctx.created.append(path)
@@ -524,11 +593,21 @@ def edit(inp: dict, ctx: Ctx) -> Result:
     work = text.replace("\r\n", "\n") if crlf else text
     ops = inp.get("edits") if isinstance(inp.get("edits"), list) and inp.get("edits") else [inp]
     changed = work
+    same: list[str] = []
     for i, op in enumerate(ops, 1):
         if not isinstance(op, dict):
             return fail(f"edit {i} is not an object; nothing was changed", head=head)
         o = str(op.get("old_string") if op.get("old_string") is not None else op.get("oldString") or "")
         n = str(op.get("new_string") if op.get("new_string") is not None else op.get("newString") or "")
+        # ★old と new が同じで、その文が（前の項目を当てた後の）ファイルに在る＝変える物が無いだけ。失敗にせず飛ばし、残りを当てる。
+        #   旧い中核の 2026-10-19 の扱い（tests/test_dev_analysis_20261019.py）。10-30 の作り直しで抜け、edits[] の 1 件で
+        #   全体が止まっていた（走行の記録 11-20〜12-01 で 6 件・うち 4 件がまとめの中の 1 件）。在らなければ今までどおり断る。
+        oo = o.replace("\r\n", "\n")
+        if oo and oo == n.replace("\r\n", "\n") and oo in changed:
+            line = changed.count("\n", 0, changed.find(oo)) + 1
+            same.append((f"edit {i}: " if len(ops) > 1 else "") + f"old_string and new_string are identical and the text is already "
+                        f"in the file (line {line})")
+            continue
         try:
             changed = replace(changed, o.replace("\r\n", "\n"), n.replace("\r\n", "\n"), bool(op.get("replace_all")))
         except EditError as e:
@@ -537,12 +616,18 @@ def edit(inp: dict, ctx: Ctx) -> Result:
                 msg = "old_string was not found in the file." + _hint(changed, o) + CODE_LOOKUP
             where = f"Edit {i} of {len(ops)} failed, so nothing was changed. " if len(ops) > 1 else ""
             return fail(where + msg, head=head)
+    skipped = ("\n\nNothing was changed for " + "; ".join(same) + ". To add text next to it, put the old text together with "
+               "the new lines in new_string.") if same else ""
+    if len(same) == len(ops):                # 全部が「同じで在る」＝書かない
+        return Result(f"No change was needed: {'; '.join(same)}. The file was not written. To add text next to it, put the old "
+                      "text together with the new lines in new_string.", kind="empty", head=head, tail="変更なし")
     try:
         data = encode_text(changed.replace("\n", "\r\n") if crlf else changed, enc, bom)
     except UnicodeEncodeError as e:
         return fail(f"this file is {enc}, which cannot hold {e.object[e.start]!r}; nothing was changed. Use other characters, "
                     "or convert the file to UTF-8 first.", head=head)
     try:
+        before = _stamp(path)
         _note_change(ctx, path)
         _backup(ctx, path)
         write_atomic(path, data)
@@ -550,12 +635,14 @@ def edit(inp: dict, ctx: Ctx) -> Result:
         return fail(f"could not write {path}: {e}", head=head)
     ctx.read_files.add(path)
     remember(ctx, path)
+    own_write(ctx, path, whole=False, before=before)   # 全文を知っているファイルを直したときだけ、指紋を新しくする
     ctx.written.append(path)
     diff = list(difflib.unified_diff(work.split("\n"), changed.split("\n"), lineterm="", n=2))[2:]
     plus = sum(1 for x in diff if x.startswith("+"))
     minus = sum(1 for x in diff if x.startswith("-"))
     shown = "\n".join(diff[:30])
-    return Result(f"Edit applied to {head}.\n{shown}".rstrip() + _diagnostics(path, changed), head=head, tail=f"+{plus} -{minus}")
+    return Result(f"Edit applied to {head}.\n{shown}".rstrip() + skipped + _diagnostics(path, changed), head=head,
+                  tail=f"+{plus} -{minus}")
 
 
 def _secs(name: str, default: float) -> float:

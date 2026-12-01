@@ -64,14 +64,57 @@ function bwGroups(timeline) {
   return groups;
 }
 
+/* ★長い会話は最後の BW_WINDOW 件の吹き出しだけ描く（2026-12-01 オーナー「長い会話の軽量化」・デスクトップの renderHistoryWindow
+ *   と同じ 40 件）。上端の「以前のメッセージを表示」か、上端までのスクロールで 40 件ずつ足す。
+ *   ★描き直しも絞る: 前は事象が 1 つ届くたびに、終わった吹き出しも全部、思考の連結・道具の束・行を作り直していた（長い会話ほど
+ *   1 回が重い）。並びの中身が前と同じ物（core.js の更新は毎回新しい物を作る＝同じ物なら中身も同じ）なら飛ばす。 */
+const BW_WINDOW = 40;
+function bwSame(ent, items, live) {
+  const a = ent.items;
+  if (!a || a.length !== items.length || ent.live !== live) return false;
+  for (let i = 0; i < a.length; i++) if (a[i] !== items[i]) return false;
+  return true;
+}
+function bwMoreNode(d, hidden) {
+  let m = BW.moreEl;
+  if (hidden <= 0) { if (m) { m.remove(); BW.moreEl = null; } return null; }
+  if (!m) {
+    m = document.createElement("button");
+    m.type = "button";
+    m.className = "history-more";
+    m.addEventListener("click", bwShowMore);
+    BW.moreEl = m;
+  }
+  m.textContent = `以前のメッセージを表示（${hidden} 件）`;
+  if (d.thread.firstChild !== m) d.thread.insertBefore(m, d.thread.firstChild);
+  return m;
+}
+function bwShowMore() {
+  const t = BW.dom.thread;
+  if (!t || !BW.moreEl) return;
+  const h0 = t.scrollHeight, top0 = t.scrollTop;
+  BW.shown = (BW.shown || BW_WINDOW) + BW_WINDOW;
+  bwRenderThread(BW.state, BW.dom);
+  t.scrollTop = top0 + (t.scrollHeight - h0);          // 足した高さだけ進めて、読んでいた所を動かさない
+}
+function bwOnScrollTop() {
+  const t = BW.dom.thread;
+  if (t && BW.moreEl && t.scrollTop < 80) bwShowMore();
+}
+
 function bwRenderThread(s, d) {
-  const groups = bwGroups(s.timeline);
+  const all = bwGroups(s.timeline);
+  if (!BW.shown) BW.shown = BW_WINDOW;
+  let from = Math.max(0, all.length - BW.shown);
+  while (from > 0 && all[from].kind !== "user") from--;        // 依頼の位置から（応答だけが先頭に浮かないように）
+  const groups = from ? all.slice(from) : all;
   const keep = new Set(groups.map((g) => g.key));
   for (const [k, g] of Array.from(BW.groups)) {
     if (!keep.has(k)) { g.el.remove(); BW.groups.delete(k); }
   }
+  if (d.thread && !BW.scrollBound) { d.thread.addEventListener("scroll", bwOnScrollTop, { passive: true }); BW.scrollBound = true; }
   const last = groups[groups.length - 1];
-  let prev = null;
+  let prev = bwMoreNode(d, from) ? { el: BW.moreEl } : null;
   for (const g of groups) {
     let ent = BW.groups.get(g.key);
     if (!ent) {
@@ -85,8 +128,11 @@ function bwRenderThread(s, d) {
       if (ent.item !== g.item) { ent.el.querySelector(".bubble").textContent = g.item.text; ent.item = g.item; }
     } else {
       // ★1 つの吹き出しで例外が出ても、ほかの吹き出しと画面の残り（走行の行・送る札・追う線）は描く（2026-10-13）。
-      try { bwPaintBot(ent, g.items, g === last && isRunning(s), s); }
+      const live = g === last && isRunning(s);
+      if (g !== last && bwSame(ent, g.items, live)) { prev = ent; continue; }    // 終わった吹き出しで中身が同じ＝描き直さない
+      try { bwPaintBot(ent, g.items, live, s); ent.items = g.items; ent.live = live; }
       catch (e) {
+        ent.items = null;                    // 描けなかった吹き出しは次も描き直す
         if (!ent.el.querySelector(":scope > .notice.is-render-error")) {
           const n = document.createElement("p"); n.className = "notice is-gate is-render-error";
           n.textContent = `この返事の一部を描けませんでした（${e.message}）`;
@@ -218,6 +264,22 @@ function bwPaintBot(ent, items, live, s) {
   bwRailAfter(ent, items);
   // 終わり: 未完了なら赤の注記、止めたなら素の注記。数字は meter（デスクトップの fmtStat と同じ書き方）。
   bwPaintOutcome(ent, outcome, items);
+  bwPaintShown(ent, items);
+}
+/* 答えの下の「見せた画像」（デスクトップの shownGallery・Image の道具などが summary.show で名乗った画像）。2026-12-01 から
+ *   ウェブ版でも中継越しに読める（remote.js の bwShotFetch）。並びが変わったときだけ作り直す。 */
+function bwPaintShown(ent, items) {
+  if (typeof shownGallery !== "function") return;
+  const recs = [];
+  items.forEach((i) => { if (i.kind === "tools") i.tools.forEach((t) => { if (t.status !== "running") recs.push(bwDeskEntry(t)); }); });
+  const text = items.filter((x) => x.kind === "answer").map((x) => bwSplitThink(x.text).text).join("\n");
+  const key = recs.map((r) => (r.summary && (r.summary.show || r.summary.shot) ? JSON.stringify(r.summary.show || r.summary.shot) : "")).join(",") + "|" + text.length;
+  if (ent.shownKey === key) return;
+  ent.shownKey = key;
+  const old = ent.el.querySelector(":scope > .shown");
+  const g = shownGallery(recs, text);
+  if (old) old.remove();
+  if (g) ent.el.insertBefore(g, ent.meter);
 }
 
 function bwRailPart() {

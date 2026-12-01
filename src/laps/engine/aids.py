@@ -21,6 +21,11 @@ from .memory import _EXIT_LINE
 from .tools.shell import read_only, running_job
 
 PLAN_EVERY = 8                     # 予定表を更新しないまま作業の道具をこの回数呼んだら一言
+# ★途中の報告（2026-12-01 オーナー「思考の量が多いのは思考以外に出力を使ってないせい」「途中やツール実行時の報告の仕組みもない」）。
+#   推論機の走行 390 本で思考 498 万トークン・答え 44 万（思考 92%・道具 1 回あたり約 1,900 トークン考える）。利用者に見えるのは
+#   本文と道具の行だけ。本文を書かない手番がこの数だけ続くか、最後の報告からこの秒数が経ったら、次の道具の前に短く報告させる。
+REPORT_STEPS = 5
+REPORT_SECS = 240
 REVIEW_CALLS = 8                   # こちらが頼んだ見直しの道具の数の目安（10-31 の修正前の課題集で 4〜8 本）
 PLAN_MAX = 6
 STUCK_EVERY = 3                    # 同じ型の失敗の 6・9・12…回目で一度立ち止まらせる
@@ -161,6 +166,9 @@ class Aids:
         self.researched = False           # この会話で手本を調べた（WebSearch・WebFetch・Browser を使った）
         self.research_blocks = 0
         self.since_plan = 0
+        self.silent_steps = 0              # 本文（利用者への報告）を書かずに道具だけを呼んだ手番の数
+        self.silent_iter = -1              # 最後に数えた手番（同じ手番の 2 本目の道具で数え直さない）
+        self.said_at = time.monotonic()    # 最後に本文を書いた時刻（走行の始めから数える）
         self.review_noted = False
         self.plan_notes = 0
         self.look_streak = 0
@@ -646,6 +654,7 @@ class Aids:
                 (head if r.ok else tail).append(line)
         self.first_tool = False
         self._plan(real, tail)
+        self._report(tail)
         self._review_long(tail)
         self._look(real, inp, tail)
         if real in ("Bash", "BashOutput"):
@@ -681,6 +690,12 @@ class Aids:
 
     @_quiet(None)
     def job_note(self, note: str) -> None:
+        if note.startswith("[Safety] Stopped "):   # shell.Jobs.guard_stop（2026-12-01 安全装置）: 画面の帯にも出す（利用者あて＝日本語）
+            self.a._count("host_guard_stop")
+            m = re.match(r"\[Safety\] Stopped (\S+)", note)
+            self.a.out.notice("host_guard_stop", self.a.rid,
+                              message=f"メモリが足りなくなりかけたので、エージェントの命令 {m.group(1) if m else ''} を止めました（PC を守るため）")
+            return
         if "is almost out of memory" in note:   # shell.Jobs.host_note（2026-12-01）: 画面の帯にも出す（利用者あて＝日本語）
             self.a._count("host_critical")
             self.a.out.notice("host_low", self.a.rid, message="この機械のメモリが残りわずかです。背景の仕事を見直させています")
@@ -858,6 +873,34 @@ class Aids:
             tail.append(f"[Harness] Your plan has not been updated for {self.since_plan} tool calls. If an item is done or the plan "
                         "changed, update it with TodoWrite now; the user reads it to follow your progress.")
             self.since_plan = 0
+
+    def _report(self, tail: list[str]) -> None:
+        """本文を書かずに道具だけの手番が続いたら、次の道具の前に利用者へ短く報告させる（数えるのは手番・並べて呼んだ道具は 1 手番）。
+        利用者に見えるのは本文と道具の行だけで、思考は見えない。止めない・考え方には口を出さない（2026-10-13 オーナー「モデルには
+        自由に考えさせます」）。サブエージェントは親に返すので数えない。"""
+        a = self.a
+        if not _on("LAPS_REPORT_REMIND") or getattr(a, "child", False):
+            return
+        it = getattr(a, "iters", 0)
+        if it == self.silent_iter:
+            return
+        self.silent_iter = it
+        if str(getattr(a, "_turn_text", "") or "").strip():
+            self.silent_steps = 0
+            self.said_at = time.monotonic()
+            return
+        self.silent_steps += 1
+        quiet = time.monotonic() - self.said_at
+        if self.silent_steps < REPORT_STEPS and not (quiet >= REPORT_SECS and self.silent_steps >= 2):
+            return
+        a._count("report_nudge")
+        mins = int(quiet // 60)
+        tail.append(f"[Harness] The user has not heard from you for {self.silent_steps} steps"
+                    + (f" ({mins} min)" if mins else "") + ". They see your messages and tool calls, not your thinking. "
+                    "Before your next tool call, write two or three short sentences to the user in your message: what is done, "
+                    "what you found, and what you do next. Then continue the work.")
+        self.silent_steps = 0
+        self.said_at = time.monotonic()
 
     def _look(self, real: str, inp: dict, tail: list[str]) -> None:
         """何も変えずに見るだけの呼び出しが続いたら、決めて動くよう一言（記録では最長 19 回連続・ふだんは 9 回まで）。"""

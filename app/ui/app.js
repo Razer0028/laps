@@ -1231,11 +1231,12 @@ function mdImage(alt, src) {
     t.title = src;
     fig.appendChild(t);
   };
-  if (!TAURI || /^[a-z]+:\/\//i.test(src) || !/\.(png|jpe?g|gif|webp)$/i.test(src)) { fallback(); return fig; }
+  if (!shotOK() || /^[a-z]+:\/\//i.test(src) || !/\.(png|jpe?g|gif|webp)$/i.test(src)) { fallback(); return fig; }
   const img = document.createElement("img");
   img.alt = alt || ""; img.title = alt ? `${alt}（押すと大きく）` : "押すと大きく";
   img.dataset.path = src;
   img.addEventListener("click", () => {
+    if (typeof openLightbox !== "function") { img.classList.toggle("is-big"); return; }   // ウェブ版: その場で大きく／戻す
     openLightbox([{ path: src, caption: alt || "" }], 0, img);       // 窓いっぱいで見る（2026-11-25・答えの下の画像と同じ見方）
   });
   fig.appendChild(img);
@@ -1271,7 +1272,7 @@ function shownList(records, text) {
 }
 const SHOWN_MAX = 12;
 function shownGallery(records, text) {
-  if (!TAURI) return null;                 // ウェブ版は shots/ を読めない
+  if (!shotOK()) return null;              // 画像を読む口が無い画面（ウェブ版は 2026-12-01 から中継越しに読める）
   const list = shownList(records, text);
   if (!list.length) return null;
   const g = document.createElement("div");
@@ -1292,6 +1293,7 @@ function shownGallery(records, text) {
     b.appendChild(img);
     if (it.caption) { const c = document.createElement("span"); c.className = "shown__cap"; c.textContent = it.caption; b.appendChild(c); }
     b.addEventListener("click", () => {
+      if (typeof openLightbox !== "function") { b.classList.toggle("is-big"); return; }   // ウェブ版: その場で大きく／戻す
       openLightbox(list, i, b);
     });
     g.appendChild(b);
@@ -1300,7 +1302,7 @@ function shownGallery(records, text) {
     const more = document.createElement("button");
     more.type = "button"; more.className = "shown__item shown__more";
     more.textContent = `ほか ${list.length - SHOWN_MAX} 枚`;
-    more.addEventListener("click", () => openLightbox(list, SHOWN_MAX, more));
+    more.addEventListener("click", () => { if (typeof openLightbox === "function") openLightbox(list, SHOWN_MAX, more); });
     g.appendChild(more);
   }
   return g;
@@ -1963,8 +1965,10 @@ function beginLive(opts = {}) {
         if (t.thinkSecs == null && !restoring && t.thought.trim()) t.thinkSecs = Math.max(0, Math.round((Date.now() - t.t0) / 1000));
         t.reading = "";
         const node = toolNode();
-        // ★開き直しでは道具の中身（引数・結果・差分）を開いたときに描く（paintTool の __lazy）。
-        if (restoring) node.__lazy = true;
+        // ★道具の中身（引数・結果・差分）は開いたときに描く（paintTool の __lazy）。開き直しだけでなく走行中も
+        //   （2026-12-01 オーナー「長い会話の軽量化」: 長い走行の 1 件は畳んだ中身まで描き、600 回で要素 2.2 万個）。
+        //   失敗は paintTool が先に開くので今までどおりすぐ描く。差分も既定で見せる。
+        node.__lazy = true;
         t.toolsEl.appendChild(node);
         t.entries.push(entry);
         t.nodes.push(node);
@@ -2794,7 +2798,7 @@ function paintRailTurn(t) {
   // 撮った写真の見本（Browser・Desktop の look）。押して開くと大きく見られる。ウェブ版には無い。
   t.btn.className = "tr" + (say ? "" : " tr--plain") + (shot ? " tr--shot" : "");
   t.root.classList.toggle("turn--shot", !!shot);
-  if (shot && typeof loadShot === "function" && TAURI) {
+  if (shot && typeof loadShot === "function" && shotOK()) {
     let im = t.r.querySelector(".tr__shot");
     if (!im) { im = document.createElement("img"); im.className = "tr__shot"; im.alt = ""; t.r.prepend(im); }
     if (im.dataset.path !== shot) { im.dataset.path = shot; loadShotThumb(im, shot); }
@@ -3064,10 +3068,14 @@ function shotConvo(img) {
       if (k >= 0) return k === panes.focus ? state.cur : panes.list[k].convo;
     }
   } catch { /* 分割表示が無い画面（ウェブ版）でも動く */ }
-  return state.cur;
+  return typeof state !== "undefined" ? state.cur : null;
 }
 const SHOTS_DIR = /[\\/]sessions[\\/][^\\/]+[\\/]shots[\\/][^\\/]+$/;
+/* ★画像を読めるか（2026-12-01 オーナー「リモートの画像対応」）。アプリは Rust の shot_data／shot_remote。ウェブ版（webremote）は
+ *   remote.js が置く bwShotFetch（中継越しに向こうの機械の shot.get）。どちらも無い画面では説明の文字で置く。 */
+function shotOK() { return !!TAURI || typeof globalThis.bwShotFetch === "function"; }
 function fetchShot(path, c) {
+  if (!TAURI && typeof globalThis.bwShotFetch === "function") return globalThis.bwShotFetch(path, c);
   const r = c?.remote;
   if (r?.device) return invoke("shot_remote", { device: String(r.device), session: String(r.sid || c.session || ""), path });
   return invoke("shot_data", { path });
@@ -3115,7 +3123,7 @@ function whenNear(img, f) { if (!shotIO) { f(); return; } img.__shotLoad = f; sh
 
 /* 元の大きさで読む（答えの中・答えの下に並べる画像・窓いっぱい・押して大きくした見本） */
 function loadShot(img, path, onFail) {
-  if (!TAURI || !path) return;
+  if (!shotOK() || !path) return;
   const hit = shotCache.get(path);
   if (hit) { img.src = hit; return; }
   whenNear(img, () => {
@@ -3150,7 +3158,7 @@ async function shrinkShot(url, side) {
 }
 /* 行の小さな見本（縮めた絵だけを覚える） */
 function loadShotThumb(img, path) {
-  if (!TAURI || !path) return;
+  if (!shotOK() || !path) return;
   const hit = shotThumbCache.get(path);
   if (hit) { img.src = hit; return; }
   whenNear(img, () => {
@@ -3218,7 +3226,7 @@ function paintTool(node, e) {
   // 撮った写真の見本（Browser の look・Desktop の look など）。行を開かなくても見える所（見出しの右端）に置く。
   const shot = sm && typeof sm.shot === "string" ? sm.shot : "";
   let th = node.querySelector(".tool__shot");
-  if (shot && !th && typeof loadShot === "function" && TAURI) {
+  if (shot && !th && typeof loadShot === "function" && shotOK()) {
     th = document.createElement("img");
     th.className = "tool__shot"; th.alt = ""; th.title = "Show larger";
     th.addEventListener("click", (ev) => {

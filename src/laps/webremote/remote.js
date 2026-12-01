@@ -216,6 +216,34 @@ function rmCtl(op, args, timeoutMs = 20000) {
     if (ws.readyState === 1) send(); else ws.addEventListener("open", send, { once: true });
   });
 }
+/* ★画像（2026-12-01 オーナー「リモートの画像対応」）。答えの `![](パス)`・行の写真の見本・答えの下の見せた画像は、向こうの機械の
+ *   上のパス。中継越しに向こうの shot.get で取り寄せる（読めるのは会話の shots/ と、その会話の作業フォルダの中の画像だけ・12MB まで・
+ *   remotectl.shot_get）。2MB ずつの欠片を足して data URL にする（desk.js の縮める処理は data URL を受ける）。
+ *   desk.js の shotOK() はこれがあれば画像を読む（無い画面では説明の文字で置く）。 */
+globalThis.bwShotFetch = async function (path) {
+  const dev = RM.dev, sid = RM.sid;
+  if (!dev) throw new Error("機械を選んでいません");
+  const parts = []; let off = 0, mime = "image/png";
+  for (let k = 0; k < 8; k++) {                    // 12MB の上限 ÷ 2MB の欠片＝6 回で足りる
+    const r = await rmCtl("shot.get", { path, session: sid || "", offset: off }, 30000);
+    // 取り寄せている間に会話を開き直したら捨てる（空にした控えへ前の会話の画像を入れない）
+    if (dev !== RM.dev || sid !== RM.sid) throw new Error("会話が変わりました");
+    mime = (r && r.mime) || mime;
+    const bin = atob(String((r && r.data) || ""));
+    const u8 = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+    parts.push(u8); off += u8.length;
+    if (!r || r.done || !u8.length) break;
+  }
+  const blob = new Blob(parts, { type: mime });
+  return await new Promise((ok, ng) => {
+    const fr = new FileReader();
+    fr.onload = () => ok(String(fr.result));
+    fr.onerror = () => ng(fr.error || new Error("読めませんでした"));
+    fr.readAsDataURL(blob);
+  });
+};
+
 async function rmMachineInfo() {
   const id = RM.dev; if (!id) return;
   try {
@@ -372,6 +400,9 @@ function rmResetThread(showHello) {
   const d = BW.dom;
   for (const [, ent] of BW.groups) ent.el.remove();
   BW.groups = new Map();
+  BW.shown = 0; BW.moreEl = null;          // 開き直したら最後の 40 件から（view.js の BW_WINDOW）
+  // 画像の控えは会話ごと（別の機械・作業フォルダの同じ名前のパスを取り違えない・書き直された画像を古いまま出さない）
+  try { shotCache.clear(); shotThumbCache.clear(); } catch (e) { /* desk.js が古い */ }
   d.thread.textContent = "";
   const b = document.getElementById("ask-box"); if (b) b.remove();
   if (showHello && BW.helloTpl) {

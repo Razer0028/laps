@@ -197,6 +197,8 @@ class Job:
     stdin_open: bool = False           # 入力を開けたまま走らせた（BashOutput の send で書ける）
     boxed: bool = False                # 囲い（shellbox・bubblewrap）の中で走らせた
     deferred: bool = False             # BashOutput(wait) を 1 回、待たずに返して先の仕事を促した（2026-11-22）
+    box: object = None                 # 命令ごとの囲い（Windows の Job Object・hostlimit.contain）。数える・孫まで止める
+    stop_reason: str = ""              # 安全装置が止めた理由（"host_memory"）
 
     def text(self, start: int = 0) -> str:
         return decode(bytes(self.buf[start:]))
@@ -244,6 +246,8 @@ class Jobs:
         self._n = 0
         self._lock = threading.Lock()
         self._host_noted: float | None = None   # メモリが危ないと伝えた時の空き（さらに悪くなったら言い直す・収まったら None）
+        self.guard_msgs: list[str] = []          # 安全装置が命令を止めた知らせ（notes() が先頭に出す）
+        self._guard: threading.Thread | None = None
 
     def start(self, command: str, cwd: str, keep_stdin: bool = False, box: str = "") -> Job:
         kind, exe = resolve_shell()
@@ -260,6 +264,8 @@ class Jobs:
             wrapped = wrap(argv, box)
             if wrapped:
                 argv, boxed = wrapped, True
+        from . import hostlimit                 # ★安全装置（2026-12-01）: Linux は nice 10・Windows は Popen の直後に囲いへ
+        argv = hostlimit.wrap_argv(argv)
         try:
             proc = subprocess.Popen(argv, **kw)
         except OSError:
@@ -273,7 +279,7 @@ class Jobs:
             self._n += 1
             now = time.monotonic()
             job = Job(f"bg{self._n}", command, proc, now, last_output=now, script=script, cwd=cwd, progress_at=now,
-                      stdin_open=keep_stdin, boxed=boxed)
+                      stdin_open=keep_stdin, boxed=boxed, box=hostlimit.contain(proc))
             self.items[job.id] = job
             done = [j for j in self.items.values() if j.done.is_set() and (j.reported or not j.background)]
             for j in done[:-KEEP_DONE_JOBS]:
@@ -281,6 +287,7 @@ class Jobs:
         reader = threading.Thread(target=self._pump, args=(job,), daemon=True)
         reader.start()
         threading.Thread(target=self._reap, args=(job, reader), daemon=True).start()
+        self._guard_start()
         return job
 
     @staticmethod
@@ -302,6 +309,10 @@ class Jobs:
                 os.unlink(job.script)
             except OSError:
                 pass
+        if job.box is not None:            # 囲いの取っ手を返す（中の子孫が残っていても、囲いの上限は全体の囲いが持つ）
+            from .hostlimit import release
+            release(job.box)
+            job.box = None
         job.done.set()
 
     def _pump(self, job: Job) -> None:
@@ -332,6 +343,9 @@ class Jobs:
         pid = job.proc.pid
         try:
             if WIN:
+                from .hostlimit import terminate
+                if terminate(job.box) and job.done.wait(2.0):      # 囲いごと＝親が先に終わった孫も残さない
+                    return
                 subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, timeout=15,
                                creationflags=NO_WINDOW)
             else:
@@ -409,6 +423,62 @@ class Jobs:
         except Exception:
             pass
 
+    # ── 安全装置の非常停止（2026-12-01 オーナー「ホストリソースを使いすぎて pc をクラッシュさせる問題があるので安全装置を入れて」）──
+    GUARD_EVERY = 2.0                  # 走っている命令があるときに測る間（秒）
+    GUARD_MIN_BYTES = 256 * 2**20      # これより小さい命令は止めない（メモリを使っているのは別のプログラム）
+    GUARD_SETTLE = 3.0                 # 1 つ止めたら、手放したメモリが戻るのを待ってから次を決める
+
+    def _guard_start(self) -> None:
+        if self._guard is not None and self._guard.is_alive():
+            return
+        self._guard = threading.Thread(target=self._guard_loop, name="laps-host-guard", daemon=True)
+        self._guard.start()
+
+    def _guard_loop(self) -> None:
+        """エージェントの命令が走っている間、機械のメモリが危ない域に入ったら、一番メモリを使っている命令から止める。"""
+        idle = 0.0
+        while True:
+            time.sleep(self.GUARD_EVERY)
+            try:
+                running = [j for j in list(self.items.values()) if not j.done.is_set() and not j.killed]
+                if not running:
+                    idle += self.GUARD_EVERY
+                    if idle >= 60:                 # 1 分何も走っていなければ糸を閉じる（次の start で起き直す）
+                        self._guard = None
+                        return
+                    continue
+                idle = 0.0
+                from ...oc.hostload import guard_on, pressure
+                if not guard_on():
+                    continue
+                p = pressure(max_age=1.0)
+                if not p.get("on"):
+                    continue
+                if self.guard_stop(running, p):
+                    time.sleep(self.GUARD_SETTLE)
+            except Exception:  # noqa: BLE001 — 見張りの不具合で命令を止めない
+                continue
+
+    def guard_stop(self, running: list, p: dict) -> Job | None:
+        """一番メモリを使っている命令を止め、モデルと画面へ知らせる。止めた命令を返す（小さすぎて止めなかったら None）。"""
+        from .hostlimit import job_memory
+        sized = sorted(((job_memory(j), j) for j in running), key=lambda x: -x[0])
+        if not sized or sized[0][0] < self.GUARD_MIN_BYTES:
+            return None
+        size, victim = sized[0]
+        mem = p.get("mem") or {}
+        gb = lambda n: f"{float(n or 0) / 2**30:.1f} GB"   # noqa: E731
+        free = f"{gb(mem.get('avail'))} free of {gb(mem.get('total'))}" if mem.get("total") else "almost no memory free"
+        why = (f"\n[Safety] L.A.P.S stopped this command: the machine was almost out of memory ({free}). This command and the "
+               f"programs it started were using {gb(size)}. Do not run it again as is: use less memory (smaller batches, fewer "
+               "workers or processes, smaller models or images), or ask the user.\n")
+        victim.stop_reason = "host_memory"
+        victim.buf.extend(why.encode("utf-8"))
+        self.kill(victim)
+        self.guard_msgs.append(f"[Safety] Stopped {victim.id} ({victim.command.strip()[:100]}) because the machine was almost out "
+                               f"of memory ({free}); it was using {gb(size)}. Plan the rest of the work to use less memory.")
+        return victim
+
     def _host_due(self) -> dict | None:
         """背景の仕事が動いていて、メモリが危なく、まだ伝えていない（か 0.5GiB 以上悪くなった）なら測りを返す。"""
         if not any(x.background and not x.done.is_set() for x in self.items.values()):
@@ -444,7 +514,7 @@ class Jobs:
 
     def needs_look(self, j: Job) -> bool:
         """長い待ちを切り上げる理由があるか（止まっている・入力を待っている・メモリが危ない）。知らせは notes() が出す。"""
-        if self._host_due() is not None:
+        if self._host_due() is not None or self.guard_msgs:
             return True
         if self.is_server(j):
             return False
@@ -497,6 +567,8 @@ class Jobs:
         host = self.host_note()
         if host:
             out.insert(0, host)
+        while self.guard_msgs:                 # 安全装置が止めた知らせは一番先に（1 回だけ）
+            out.insert(0, self.guard_msgs.pop())
         return out
 
 
@@ -585,6 +657,10 @@ def _describe_result(job: Job, ctx: Ctx, notes: list[str], workdir_given: bool) 
         meta.append(f"exit code 1: `{matched_nothing}` matched no lines (nothing found; not an error)")
         return Result(shellaid.with_metadata(body if body.strip() else "(no output)", meta), kind="empty", head=head, tail="0 行")
     meta += shellaid.failure_notes(job.command, code, text, job.cwd, workdir_given)
+    from .hostlimit import oom_hint                # 安全装置の上限に当たったらしい（2026-12-01）
+    hint = "" if job.stop_reason else oom_hint(text)
+    if hint:
+        meta.append(hint)
     if job.boxed:
         from .shellbox import denied_hint
         hint = denied_hint(code, text)

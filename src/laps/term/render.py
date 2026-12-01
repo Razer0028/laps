@@ -1488,6 +1488,7 @@ class Renderer:
         "done_check": ("", T.S_META, ""),
         "review": ("", T.S_META, ""),
         "host_low": ("", T.S_META, ""),
+        "host_guard_stop": (T.MARK_BAD, T.S_BAD, ""),   # 2026-12-01 安全装置がエージェントの命令を止めた（PC を守るため）＝目立たせる
         "cancel_detail": ("", T.S_META, ""),
         "queue_cleared": ("", T.S_META, ""),
         "inject_ignored": ("", T.S_META, ""),

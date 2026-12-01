@@ -32,7 +32,8 @@ from .tools.shell import read_only, running_job
 
 #: 道具の呼び出しに添える利用者への一文（2026-10-30 オーナー「タスク状況を報告しながら進める」）。
 #: 説明は短く保つ（道具の数だけ毎回読むので、長いと 2,000 トークンになった・0.1.614）。
-PROGRESS_FIELD = {"type": "string", "description": "One sentence to the user: what you learned, what this does next."}
+# ★2026-12-01: 見つけた事と次の手は本文で言う（prompt.PROGRESS）。ここは道具の行の見出し＝何をする呼び出しか。
+PROGRESS_FIELD = {"type": "string", "description": "A few words for the user: what this call does."}
 try:
     UI_RESULT_MAX = int(os.environ.get("LAPS_SERVE_MAX_RESULT") or 64 * 1024)
 except ValueError:
@@ -1304,6 +1305,8 @@ class Agent:
                     continue
             if calls:
                 self._turn_text = turn.text
+                if turn.text.strip():
+                    self._count("report_text")             # 道具の前に利用者へ本文で報告した手番（aids._report・2026-12-01）
                 self._turn_finish = turn.finish
                 tcs = self._commit(turn, calls)
                 self._execute(tcs)

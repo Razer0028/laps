@@ -228,6 +228,8 @@ pub const GATE_KINDS: &[&str] = &[
     "image_rejected",
     // ★2026-10-30: 推論機が応答を断った（finish_reason=content_filter）。空の答えのまま黙って終えない。
     "declined",
+    // ★2026-12-01 安全装置: メモリが足りなくなりかけたので、エージェントの命令を止めた（engine/aids.job_note・PC を守るため）。
+    "host_guard_stop",
 ];
 
 /// 知っている・ふつうに 1 行で出す kind。

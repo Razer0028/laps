@@ -216,10 +216,20 @@ class Transcript:
         except (OSError, ValueError):
             pass
         old.update(meta)
+        # ★2026-12-02 一時ファイルに書いて名前を付け替える（途中で落ちても古いか新しいかが丸ごと残る・落ちた走行を見つける印にも使う）。
+        tmp = p.with_name("meta.json.tmp")
         try:
-            p.write_text(json.dumps(old, ensure_ascii=False, indent=1), encoding="utf-8")
+            tmp.write_text(json.dumps(old, ensure_ascii=False, indent=1), encoding="utf-8")
+            os.replace(tmp, p)
         except OSError:
             pass
+
+    def read_meta(self) -> dict:
+        try:
+            d = json.loads((self.root / "meta.json").read_text(encoding="utf-8"))
+            return d if isinstance(d, dict) else {}
+        except (OSError, ValueError):
+            return {}
 
     def close(self) -> None:
         try:

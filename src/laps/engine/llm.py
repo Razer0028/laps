@@ -53,6 +53,10 @@ class ContextOverflow(Exception):
     """推論機が「窓に収まらない」と答えた。"""
 
 
+#: 推論機が止めてあるときに画面へ出す文（利用者あて＝日本語）。
+STOPPED_MESSAGE = "推論機は止まっています（モデルが載っていません）。アプリのモデル選びから起動できます。"
+
+
 class BackendError(Exception):
     """再試行しても推論機に届かない・答えが返らない。"""
 
@@ -334,6 +338,15 @@ class LLM:
                     raise Cancelled() from e
                 if not isinstance(e, (httpx.TransportError, _Transient)):
                     raise
+                if not t_first and isinstance(e, httpx.ConnectError):
+                    # ★2026-12-02 推論機が止めてある間は、依頼のたびに 90 秒待ってから断っていた（推論機を長く止めておくこともある）。
+                    #   つながらなかった最初の 1 回だけ、同じ機械の切り替え口に聞く: 止めてある → すぐ断る／入れ替え中 → 終わるまで待つ。
+                    #   切り替え口にも届かない（機械ごと落ちた・網の一時的な切れ）ときは今までどおり待つ。
+                    st = self.server_state()
+                    if st == "stopped":
+                        raise BackendError(STOPPED_MESSAGE) from e
+                    if st == "switching":
+                        patience = max(patience, _env_float("LAPS_SWITCH_WAIT_SECS", 900.0))
                 t_first = t_first or time.monotonic()
                 if patience <= 0 or (attempt >= len(RETRY_DELAYS) and time.monotonic() - t_first >= patience):
                     raise BackendError(f"The inference server did not answer: {e}") from e
@@ -346,6 +359,34 @@ class LLM:
                     if self._aborted:
                         raise Cancelled() from e
                     time.sleep(0.2)
+
+    def server_state(self) -> str:
+        """推論機の機械のモデルの切り替え口（:8743 の /v1/models）が言う今の様子: "stopped"（モデルが載っていない）・"switching"（入れ替え・停止の途中）・
+        "running"・""（聞けなかった／切り替え口が無い）。LAPS_BACKEND_PROBE=0 で聞かない。"""
+        if os.environ.get("LAPS_BACKEND_PROBE", "1").strip().lower() in ("0", "off", "false", "no"):
+            return ""
+        from urllib.parse import urlsplit
+        forced = (os.environ.get("LAPS_MODELCTL_URL") or "").strip()
+        u = urlsplit(self.base_url)
+        if forced:
+            bases = [forced.rstrip("/") + "/"]
+        elif u.scheme and u.hostname:
+            host = f"[{u.hostname}]" if ":" in u.hostname else u.hostname
+            bases = [f"{u.scheme}://{host}:8743/"]
+        else:
+            return ""
+        for base in bases:
+            try:
+                r = self._client.get(base + "v1/models", timeout=3)
+                d = r.json() if r.status_code == 200 else None
+            except Exception:
+                continue
+            if not isinstance(d, dict) or not isinstance(d.get("units"), list):
+                continue
+            if str((d.get("switch") or {}).get("state") or "") == "running":
+                return "switching"
+            return "running" if d.get("active") else "stopped"
+        return ""
 
     def _open(self, url: str, body: dict) -> Any:
         """要求を送って見出しを待つ。★推論機の順番待ちの間は接続を閉じても起こせない（読み取りの時間切れ 600 秒まで止まる）ので、

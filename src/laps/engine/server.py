@@ -56,6 +56,22 @@ def _release_browser_view() -> None:
     except Exception:  # noqa: BLE001 — 戻せなくても走行の終わりは壊さない
         pass
 
+#: 前の走行が途中で切れていたときにモデルへ渡す 1 行（設計 §3）。走ったかどうかは断定しない。
+INTERRUPTED_NOTE = ("[Harness] The previous run in this conversation (started {when}) stopped unexpectedly: the app or the agent "
+                    "process closed before it finished. Its last tool calls may or may not have run. Before relying on that work "
+                    "or repeating a command, check the current state (files, processes, git status).")
+
+
+def interrupted(meta: dict) -> float:
+    """前の走行が終わりの印（ended）を残さずに消えたなら、その始めの時刻。そうでなければ 0。"""
+    try:
+        st, en = float(meta.get("started") or 0), float(meta.get("ended") or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    # 30 日より前の始め＝旧い中核の頃の会話などの印の欠け。いまの走行の話ではないので言わない。
+    return st if st and en < st and time.time() - st < 30 * 86400 else 0.0
+
+
 class Rejected(Exception):
     pass
 
@@ -592,6 +608,7 @@ class Server:
         log_.write("run_spec", {"id": spec.id, "session": t.id, "prompt": spec.prompt[:64 * 1024], "prompt_chars": len(spec.prompt),
                                 "model": spec.model, "toolset": spec.toolset, "workspace": spec.workspace,
                                 "max_iters": spec.max_iters, "source": spec.source, "via": os.environ.get("LAPS_RUN_VIA") or ""})
+        cut = interrupted(t.read_meta())          # 前の走行が終わりの印を残さずに消えた（本体が落ちた・ディスクが外れた・2026-12-02）
         t.write_meta(id=t.id, model=spec.model, workspace=spec.workspace, started=time.time(), engine="engine", toolset=spec.toolset)
         if spec.toolset not in HANDS_OFF and undo.is_command(spec.prompt):
             self._run_undo(spec, t, llm, log_)     # 推論機を呼ばずに、直前の依頼の変更を戻す
@@ -619,6 +636,12 @@ class Server:
             agent.ask_allowed = frozenset(base_tools(spec.toolset if spec.toolset == "talk" else "chat"))
             agent.plan_mode = spec.toolset == "plan"
             agent.keep_mode = spec.toolset if spec.toolset == "talk" else ""
+        if cut and os.environ.get("LAPS_RUN_RESUME", "1").strip().lower() not in ("0", "off", "false", "no"):
+            # ★設計 §3 の 1 段目: 次の依頼で、前の走行が途中で切れたことをモデルと画面に伝える。走ったかの断定はしない。
+            agent.start_notes.append(INTERRUPTED_NOTE.format(when=time.strftime("%Y-%m-%d %H:%M", time.localtime(cut))))
+            agent._count("run_interrupted")
+            self.out.notice("run_interrupted", spec.id, message="前の作業は、終わりの記録が無いまま止まっていました（アプリか本体が途中で閉じた）。"
+                            "途中の命令が済んだかどうかを確かめてから続けます。")
         if self._rem_note:                     # 覚え書きが変わった（前置きは作り直さずに、この依頼で渡す）
             agent.start_notes.append(self._rem_note)
             self._rem_note = ""

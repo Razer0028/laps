@@ -143,7 +143,39 @@ IMAGE_TOKENS = 1000
 
 
 #: 読み直しの原因に数えない数え（毎手番増える物）。
-_REREAD_NOISE = ("engine:", "tool_ms:", "tool_calls:", "think_", "reread_after", "first_", "offered:", "backend:", "fail:")
+#: ★2026-12-02 頭から読み直したとき、前に送った要求とどこが違ったか（設計 §2.2）。会話ごとに直前の形（ハッシュの並び）を覚える。
+#:   走行をまたいでも比べられるよう、会話の id で持つ（新しい依頼の頭の読み直しも分けられる）。本文は持たない。
+_LAST_SHAPE: dict[str, dict] = {}
+
+
+def body_shape(body: dict) -> dict:
+    import hashlib
+
+    def h(o) -> str:
+        return hashlib.sha1(json.dumps(o, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8", "replace")).hexdigest()[:12]
+    msgs = body.get("messages") or []
+    return {"tools": h(body.get("tools") or []), "msgs": [h(m) for m in msgs],
+            "img": [isinstance(m.get("content"), list) and any(isinstance(c, dict) and c.get("type") == "image_url"
+                                                               for c in m["content"]) for m in msgs]}
+
+
+def reread_diff(prev: dict | None, now: dict | None) -> str:
+    """読み直しの原因を 1 つ: system（前置き）・tools（道具の一覧）・image（画像を文字に替えた）・edited（途中のメッセージが
+    書き換わった＝要約・片付け）・none（前と同じ頭のまま＝推論機の側で控えが消えた: 席を他が使った・起動し直した）・unknown。"""
+    if not prev or not now:
+        return "unknown"
+    a, b = prev["msgs"], now["msgs"]
+    n = next((i for i in range(min(len(a), len(b))) if a[i] != b[i]), None)
+    if n is None:
+        return "tools" if prev["tools"] != now["tools"] else "none"
+    if n == 0:
+        return "system"
+    if prev["img"][n] and not now["img"][n]:
+        return "image"
+    return "edited"
+
+
+_REREAD_NOISE = ("engine:", "tool_ms:", "tool_calls:", "think_", "reread_after", "reread_diff", "first_", "offered:", "backend:", "fail:")
 
 class MemoryTranscript(Transcript):
     """子エージェントの記録（ファイルに残さない）。"""
@@ -307,6 +339,11 @@ def _tool_lines(text: str) -> int:
     return text.count("\n") + (1 if text and not text.endswith("\n") else 0)
 
 
+#: 結果の無い呼び出しを閉じる文（設計 §3・2026-12-02）。成功の形にしない＝「済んだ」と読ませない。
+INTERRUPTED_RESULT = ("Error: Result unknown: the agent process stopped during this call. It may or may not have run. "
+                      "Check the current state before relying on it or running it again.")
+
+
 def _repair(view: list[dict]) -> list[dict]:
     """道具の呼び出しと結果の組を揃える（走行が途中で落ちた記録・旧い中核の記録のため）。
     結果の無い呼び出しには短い印を足し、呼び出しの無い結果は外す。書式によっては組が欠けると推論機が断る。"""
@@ -326,7 +363,7 @@ def _repair(view: list[dict]) -> list[dict]:
             got[view[i].get("tool_call_id")] = view[i]
             i += 1
         for cid in ids:
-            out.append(got.get(cid) or {"role": "tool", "tool_call_id": cid, "content": "(no result: the run was interrupted)"})
+            out.append(got.get(cid) or {"role": "tool", "tool_call_id": cid, "content": INTERRUPTED_RESULT})
     return out
 
 
@@ -882,6 +919,11 @@ class Agent:
     def _generate(self, *, with_tools: bool = True, tool_choice: str = "", presence: float | None = None) -> Turn:
         body = self.llm.payload(self._send_messages(), self._tool_schemas() if with_tools else None, mode=self.ctx.mode,
                                 think=self.think, effort=self.effort, tool_choice=tool_choice, presence=presence)
+        if not self.child:
+            try:
+                self._shape_now = body_shape(body)
+            except Exception:
+                self._shape_now = None
 
         fold = self._fold                  # 確かめの手番の語りは思考の欄へ（答えは画面に残っている）
         self._fold = False
@@ -1275,6 +1317,7 @@ class Agent:
                     self._count("reread_from_start_tokens", rd)
                     # ★何の後に読み直したかを残す（2026-12-01: 11-17〜12-01 で 40 回・356 万トークン＝約 2 時間なのに、記録から原因が
                     #   分けられなかった）。前の手番から増えた数え（要約・会話の切り替え・席の戻し・画像・子…）を最大 4 つ。
+                    self._count(f"reread_diff:{reread_diff(_LAST_SHAPE.get(self.t.id), getattr(self, '_shape_now', None))}")
                     prev = getattr(self, "_reread_prev", None)
                     if prev is None:
                         self._count("reread_after:run_start")
@@ -1291,6 +1334,10 @@ class Agent:
                         if not grew and not tools:
                             self._count("reread_after:nothing")
                 self._reread_prev = {k: v for k, v in self.counters.items() if isinstance(v, (int, float))}
+                if getattr(self, "_shape_now", None):
+                    _LAST_SHAPE[self.t.id] = self._shape_now
+                    while len(_LAST_SHAPE) > 64:
+                        _LAST_SHAPE.pop(next(iter(_LAST_SHAPE)))
             self.finish_reason = turn.finish or self.finish_reason
             self.think_chars += len(turn.thinking)
             self.think_tokens += estimate_tokens(turn.thinking)

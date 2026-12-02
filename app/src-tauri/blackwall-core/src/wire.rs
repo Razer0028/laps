@@ -231,6 +231,8 @@ pub const GATE_KINDS: &[&str] = &[
     // ★2026-12-01 安全装置: メモリが足りなくなりかけたので、エージェントの命令を止めた（engine/aids.job_note・PC を守るため）。
     "host_guard_stop",
     "drive_guard",
+    // ★2026-12-02 前の走行が終わりの印を残さずに消えていた（本体・アプリが落ちた）。次の依頼の頭で 1 回。
+    "run_interrupted",
 ];
 
 /// 知っている・ふつうに 1 行で出す kind。

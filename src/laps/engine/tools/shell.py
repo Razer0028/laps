@@ -875,7 +875,10 @@ def bash(inp: dict, ctx: Ctx) -> Result:
         from ...policy import check_answer_command
         v = check_answer_command(command, cwd=cwd)
         if not v.allowed:
-            return fail(f"Not run in Ask mode: {v.reason}\nIn Ask mode you answer questions, so only commands that look "
+            # ★2026-12-02 断った理由ごとの書き直し方（policy の alternative）も渡す。読めない構文（$( )・閉じていない引用符）で
+            #   見るだけの命令まで断っていた（記録 11-22〜12-02 で 8 回）。判定は緩めない＝書き直し方を教えるだけ。
+            alt = f"\nInstead: {v.alternative}" if getattr(v, "alternative", "") else ""
+            return fail(f"Not run in Ask mode: {v.reason}{alt}\nIn Ask mode you answer questions, so only commands that look "
                         "are run (status, logs, listings, versions, git log/diff, ssh with such a command). Answer from what "
                         "you can read, or tell the user to switch to Agent mode to have it done.", kind="denied",
                         head=command[:200])

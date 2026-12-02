@@ -1489,6 +1489,7 @@ class Renderer:
         "review": ("", T.S_META, ""),
         "host_low": ("", T.S_META, ""),
         "host_guard_stop": (T.MARK_BAD, T.S_BAD, ""),   # 2026-12-01 安全装置がエージェントの命令を止めた（PC を守るため）＝目立たせる
+        "run_interrupted": (T.MARK_BAD, T.S_BAD, ""),   # 2026-12-02 前の走行が途中で切れていた（本体・アプリが落ちた）
         "drive_guard": (T.MARK_BAD, T.S_BAD, ""),       # 2026-12-01 夜 ドライブが応答しなくなりかけて命令を止めた・再開した＝目立たせる
         "cancel_detail": ("", T.S_META, ""),
         "queue_cleared": ("", T.S_META, ""),

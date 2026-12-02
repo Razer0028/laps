@@ -20,6 +20,37 @@ _LAB_EXIT = re.compile(r"\[exit (-?\d+) ·")
 #: 結果の**先頭**にあるときだけ当てる決まった文（Blackwall の誤りは結果の頭から始まる）。上から順に当てる。
 #: ★先頭に限る理由（2026-10-18 の試験で出た）: 頭 300 字のどこかで当てると、命令の出力の途中にたまたま同じ語
 #:   （「Could not find old_string」など）があるだけで別の分類になった＝中身で分けることになる。
+#: ★2026-12-02 新しい中核（engine・10-30 の作り直し）の道具は文が変わっていて、上の旧い文に当たらず「other」に落ちていた
+#: （記録 11-22〜12-02: fail:Edit:other 21・fail:ApplyPatch:other 20・fail:WebFetch:other 15）。新しい文をここに足す。
+#: 「Edit 2 of 3 failed, so nothing was changed. 」の前置きは外してから照らす（_BATCH）。
+_BATCH = re.compile(r"^Edit \d+ of \d+ failed, so nothing was changed\. ")
+_NEW_START = (
+    ("old_string was not found in the file", "not_found"),
+    ("Found several matches for old_string", "multiple"),
+    ("Refusing the replacement: the matched text is much larger", "match_too_large"),
+    ("Patch not applied (nothing was changed): Failed to find", "patch_context_not_found"),
+    ("Patch not applied (nothing was changed): ", "patch_not_applied"),
+    ("Patch partly applied", "patch_partial"),
+    ("Patch not applied: ", "patch_not_applied"),
+    ("patch is required", "missing_arg"),
+    ("file_path is required", "missing_arg"),
+    ("content is required", "missing_arg"),
+    ("pattern is required", "missing_arg"),
+    ("could not fetch ", "fetch_failed"),
+    ("no SKILL.md found for ", "skill_not_found"),
+    ("name must be <owner", "bad_args"),
+    ("Not yet: search first", "skill_gate"),
+    ("No tool named ", "unknown_tool"),
+    ("no window matches ", "no_window"),
+    ("[Harness] Not run. The user corrected this kind of action before", "correction_gate"),
+)
+#: 断った（kind=denied）物のうち、理由の分かる物（Ask モードの読めない構文・訂正の止め）。「denied」の後ろに付ける。
+_DENIED_WHY = (
+    ("コマンド置換は解析できないため不可", "ask_subst"),
+    ("解析できないため不可", "ask_unparsed"),
+    ("The user corrected this kind of action before", "correction"),
+)
+
 _START = (
     ("Could not find old_string", "not_found"),
     ("Found multiple matches for old_string", "multiple"),
@@ -110,9 +141,13 @@ _BY_TOOL: dict[str, tuple[tuple[str, str], ...]] = {
         ("http(s) 以外への転送", "bad_redirect"),
     ),
 }
-_HTTP_HEAD = re.compile(r"^HTTP (\d{3}) for ")
+_HTTP_HEAD = re.compile(r"^HTTP (\d{3}) (?:for|from) ")
 #: 先頭の 1 行の中ならどこでもよい文（名前・パスが先に来る形）。★命令を走らせる道具には使わない（出力が先頭に来るため）。
 _FIRST_LINE = (
+    (" changed on disk after you last read", "changed_on_disk"),
+    (" already exists. Read it first", "exists_not_read"),
+    (" is a directory", "is_dir"),
+    (" is past the end of the file", "bad_offset"),
     ("is out of range for this file", "bad_offset"),
     ("is not configured", "mcp_not_configured"),
     ("could not start", "mcp_start_failed"),
@@ -133,11 +168,22 @@ def classify(name: str, ok: bool, kind: str, text: str) -> str | None:
     if ok:
         return None
     k = (kind or "error").strip().lower()
-    if k in ("denied", "cancelled", "empty"):
-        return k
     s = text or ""
     head = s[:300]
     head = head[len("Error: "):] if head.startswith("Error: ") else head
+    if k == "denied":
+        for pat, c in _DENIED_WHY:
+            if pat in head:
+                return f"denied_{c}"
+    if k in ("denied", "cancelled", "empty"):
+        return k
+    head = _BATCH.sub("", head)
+    if head.startswith(("Not run in Ask mode", "Not run in Plan mode")):
+        why = next((c for pat, c in _DENIED_WHY if pat in head), "")
+        return "mode_denied" + (f"_{why}" if why else "")
+    for pat, c in _NEW_START:
+        if head.startswith(pat):
+            return c
     first = head.split("\n", 1)[0]
     tail = s[-800:]
     if "User aborted the command" in tail:
